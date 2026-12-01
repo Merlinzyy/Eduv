@@ -10,7 +10,7 @@ Cài Node.js 24 trở lên, sau đó mở terminal trong thư mục dự án.
 node server.mjs
 ```
 
-Mở [EduV tại http://127.0.0.1:3000](http://127.0.0.1:3000). Frontend dùng HTML, CSS và JavaScript thuần. Leaflet và phông chữ có sẵn trong dự án. Nền bản đồ OpenStreetMap cần kết nối Internet.
+Mở [EduV tại http://127.0.0.1:3000](http://127.0.0.1:3000). Frontend dùng HTML, CSS và JavaScript thuần. Leaflet và phông chữ có sẵn trong dự án. Nền bản đồ cần kết nối Internet. Khi chạy trên `localhost` hoặc `127.0.0.1`, nếu một ô OpenStreetMap mặc định tải lỗi, EduV dùng nền dự phòng của Stadia Maps. Với nguồn tùy chỉnh qua `EDUV_TILE_URL`, nút **Thử lại** tải lại các ô lỗi từ nguồn đã cấu hình. [Hướng dẫn bản đồ cục bộ của Stadia Maps](https://docs.stadiamaps.com/tutorials/raster-maps-with-leaflet/)
 
 Chọn **Đăng nhập** rồi chọn vai trò ngay dưới mục **Thử bằng tài khoản mẫu**. Để thử chat và duyệt theo thời gian thực, đăng nhập các vai trò khác nhau bằng hai hồ sơ trình duyệt hoặc hai trình duyệt.
 

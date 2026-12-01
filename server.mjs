@@ -192,6 +192,9 @@ function accountStatus(account) {
   const recent = db.prepare('SELECT * FROM requests WHERE account_id = ? ORDER BY created_at DESC LIMIT 8').all(account.id);
   const ownListing = account.role === 'tutor' ? db.prepare(`${listingSelect} WHERE l.account_id = ?`).get(account.id) : null;
   return { id: account.id, name: account.name, email: account.email, role: account.role, blockedUntil: account.blocked_until,
+    ...(account.role === 'admin' && { accountCounts: db.prepare(`SELECT
+      (SELECT COUNT(*) FROM accounts) AS total, (SELECT COUNT(*) FROM users) AS user,
+      (SELECT COUNT(*) FROM tutors) AS tutor, (SELECT COUNT(*) FROM admins) AS admin`).get() }),
     requests: recent.map(readRequest), listing: ownListing ? formatListing(ownListing) : null };
 }
 
@@ -284,6 +287,7 @@ function authenticate(req, data, register) {
     db.prepare('INSERT INTO accounts (id, name, email, password_hash) VALUES (?, ?, ?, ?)').run(id, name, email, hashPassword(password));
     db.prepare('INSERT INTO users VALUES (?)').run(id);
   });
+  notify('account', 'admin');
   return id;
 }
 
@@ -352,6 +356,7 @@ function reviewRequest(account, id, data) {
     return { record, peers };
   });
   notify('account', [record.accountId]);
+  if (decision === 'approved' && record.kind !== 'location') notify('account', 'admin');
   notify('reviews', 'admin');
   if (peers.length) notify('inbox', peers);
   if (record.kind === 'resign' && decision === 'approved') notify('tutor-unavailable', peers.slice(1));

@@ -1,28 +1,63 @@
 import { escape, icon, money } from './ui.js';
 
 const osm = '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>';
+const osmTiles = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const stadiaTiles = 'https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}.png';
+const stadiaCredits = '<a href="https://stadiamaps.com/">© Stadia Maps</a> · <a href="https://openmaptiles.org/">© OpenMapTiles</a> · ' + osm;
 
 function baseMap(element, tileUrl, center, options = {}) {
   if (!window.L) { element.textContent = 'Không thể tải bản đồ Leaflet.'; return null; }
-  const map = L.map(element, { zoomControl: false, scrollWheelZoom: false, attributionControl: true, ...options }).setView([center.lat, center.lng], center.zoom);
+  const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const map = L.map(element, { zoomAnimation: animate, fadeAnimation: animate, markerZoomAnimation: animate, zoomControl: false, scrollWheelZoom: false, attributionControl: true, ...options }).setView([center.lat, center.lng], center.zoom);
   map.attributionControl.setPrefix('Leaflet');
   L.control.zoom({ position: 'bottomright', zoomInTitle: 'Phóng to', zoomOutTitle: 'Thu nhỏ' }).addTo(map);
+  const primary = L.tileLayer(tileUrl, { maxZoom: 19, attribution: osm });
+  const localFallback = tileUrl === osmTiles && ['localhost', '127.0.0.1'].includes(location.hostname);
+  let active = primary;
+  const failed = new Set();
   const status = L.control({ position: 'bottomleft' });
   status.onAdd = () => {
     const label = L.DomUtil.create('div', 'tile-status');
     label.hidden = true;
-    label.setAttribute('role', 'status');
-    label.textContent = 'Nền bản đồ tạm thời không tải được';
+    const message = document.createElement('span');
+    message.setAttribute('role', 'status');
+    message.textContent = 'Chưa tải đủ nền bản đồ.';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'text-button';
+    retry.textContent = 'Thử lại';
+    retry.addEventListener('click', () => {
+      element.focus({ preventScroll: true });
+      for (const tile of failed) tile.src = tile.src;
+    });
+    label.append(message, retry);
+    L.DomEvent.disableClickPropagation(label);
     return label;
   };
   status.addTo(map);
-  let loaded = 0;
-  let failed = 0;
-  L.tileLayer(tileUrl, { maxZoom: 19, attribution: osm })
-    .on('loading', () => { loaded = 0; failed = 0; })
-    .on('tileload', () => { loaded++; status.getContainer().hidden = true; })
-    .on('tileerror', () => { failed++; })
-    .on('load', () => { status.getContainer().hidden = loaded > 0 || failed === 0; }).addTo(map);
+  function watch(layer) {
+    layer.on('tileerror', ({ tile }) => {
+      if (layer !== active) return;
+      if (localFallback && layer === primary) {
+        active = L.tileLayer(stadiaTiles, { maxZoom: 19, attribution: stadiaCredits, zIndex: 2 });
+        watch(active);
+        active.addTo(map);
+        return;
+      }
+      failed.add(tile);
+      status.getContainer().hidden = false;
+    }).on('tileload tileunload', ({ tile }) => {
+      if (layer !== active) return;
+      failed.delete(tile);
+      status.getContainer().hidden = !failed.size;
+    }).on('load', () => {
+      if (layer === active && layer !== primary && !failed.size && map.hasLayer(primary)) {
+        map.removeLayer(primary);
+      }
+    });
+  }
+  watch(primary);
+  primary.addTo(map);
   return map;
 }
 
@@ -56,7 +91,7 @@ export function createMap(element, tileUrl, center) {
   return { showTutors, setArea: area => {
     needsFit = true;
     previous = '';
-    map.setView([area.lat, area.lng], area.zoom);
+    map.setView([area.lat, area.lng], area.zoom, { animate: false });
   } };
 }
 
@@ -77,8 +112,8 @@ export function createLocationPicker(element, tileUrl, city, location, change) {
     remove: () => map.remove(),
     center: next => {
       if (selected) { selected.remove(); selected = null; }
-      map.setView([next.lat, next.lng], next.zoom);
+      map.setView([next.lat, next.lng], next.zoom, { animate: false });
     },
-    pin: (lat, lng) => { pin(lat, lng); map.panTo([lat, lng]); },
+    pin: (lat, lng) => { pin(lat, lng); map.panTo([lat, lng], { animate: false }); },
   };
 }

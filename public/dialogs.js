@@ -1,9 +1,9 @@
-import { api, avatar, emptyState, escape, formatDate, icon, modes, money, requestKinds, roles } from './ui.js';
+import { api, avatar, controlSelector, emptyState, escape, formatDate, icon, modes, money, requestKinds, roles } from './ui.js';
 import { createLocationPicker } from './map.js';
 
 const button = (label, command, options = {}) => `<button type="button" class="button ${options.style || 'button-quiet'}" data-dialog="${command}"${options.id ? ` data-value="${escape(options.id)}"` : ''}>${options.icon ? icon(options.icon) : ''}${label}</button>`;
 const note = (copy, type = '') => `<p class="notice ${type}">${icon(type === 'warn' ? 'warning' : 'shield')}${escape(copy)}</p>`;
-const error = '<p class="form-error" role="alert" hidden></p>';
+const error = '<p class="form-error" role="alert" tabindex="-1" hidden></p>';
 const field = (label, input) => `<label class="field"><span>${label}</span>${input}</label>`;
 const input = (name, value, props = '') => `<input name="${name}" value="${escape(value)}" ${props}>`;
 const statusLabel = { pending: 'Chờ duyệt', approved: 'Đã duyệt', rejected: 'Đã từ chối' };
@@ -11,7 +11,8 @@ const statusLabel = { pending: 'Chờ duyệt', approved: 'Đã duyệt', reject
 export function createDialogs(context) {
   const dialog = document.getElementById('dialog');
   let kind = '';
-  let locked = false;
+  let opener = null;
+  const toast = document.getElementById('toast');
   let revision = 0;
   let authNext = null;
   let areaMatches = [];
@@ -22,17 +23,24 @@ export function createDialogs(context) {
   let picker = null;
   let inboxSession = 0;
 
-  function close() { if (!locked && dialog.open) dialog.close(); }
+  function close() { if (dialog.open) dialog.close(); }
 
-  function show(next, title, content, { wide = false, required = false, description = '' } = {}) {
+  function show(next, title, content, { wide = false, description = '' } = {}) {
     picker?.remove();
     picker = null;
+    const sameView = dialog.open && kind === next;
+    const selector = sameView && controlSelector(document.activeElement);
+    const scrollTop = sameView ? dialog.scrollTop : 0;
+    if (!dialog.open) opener = document.activeElement;
     kind = next;
-    locked = required;
     const currentRevision = ++revision;
     dialog.classList.toggle('wide', wide);
-    dialog.innerHTML = `<div class="dialog-head"><div><h2 id="dialog-title">${escape(title)}</h2>${description ? `<p>${escape(description)}</p>` : ''}</div>${required ? '' : `<button type="button" data-dialog="close" class="icon-button" aria-label="Đóng">${icon('x')}</button>`}</div><div class="dialog-body">${content}</div>`;
+    dialog.innerHTML = `<div class="dialog-head"><div><h2 id="dialog-title" tabindex="-1">${escape(title)}</h2>${description ? `<p>${escape(description)}</p>` : ''}</div><button type="button" data-dialog="close" class="icon-button" aria-label="Đóng">${icon('x')}</button></div><div class="dialog-body">${content}</div><div class="sr-only" role="status" data-submit-status></div>`;
+    dialog.append(toast);
     if (!dialog.open) dialog.showModal();
+    const focusTarget = selector && dialog.querySelector(selector);
+    (focusTarget || dialog.querySelector('#dialog-title')).focus({ preventScroll: true });
+    dialog.scrollTop = scrollTop;
     return currentRevision;
   }
 
@@ -41,15 +49,28 @@ export function createDialogs(context) {
     if (!message) return context.toast(problem.message);
     message.textContent = problem.message;
     message.hidden = false;
+    if (target.isConnected) message.focus();
   }
 
   async function doing(form, submitter, run) {
+    if (form.getAttribute('aria-busy') === 'true') return;
     const message = form.querySelector('.form-error');
     if (message) message.hidden = true;
-    if (submitter) submitter.disabled = true;
+    const status = dialog.querySelector('[data-submit-status]');
+    status.textContent = form.dataset.form === 'area' ? 'Đang tìm khu vực…' : 'Đang gửi…';
+    const buttons = [...form.querySelectorAll('button[type="submit"]:enabled'), ...dialog.querySelectorAll('[data-dialog="demo"]:enabled')];
+    form.setAttribute('aria-busy', 'true');
+    buttons.forEach(button => { button.disabled = true; });
+    submitter?.setAttribute('aria-busy', 'true');
     try { await run(); }
     catch (problem) { showError(form, problem); }
-    finally { if (submitter) submitter.disabled = false; }
+    finally {
+      status.textContent = '';
+      form.removeAttribute('aria-busy');
+      buttons.forEach(button => { button.disabled = false; });
+      submitter?.removeAttribute('aria-busy');
+      if (submitter?.isConnected && !dialog.contains(document.activeElement)) submitter.focus();
+    }
   }
 
   function auth(register = false, next = authNext) {
@@ -72,28 +93,38 @@ export function createDialogs(context) {
   }
 
   async function detail(id) {
-    const request = show('detail', 'Hồ sơ gia sư', '<p class="loading">Đang tải hồ sơ…</p>');
+    const request = show('detail', 'Hồ sơ gia sư', '<p class="loading" role="status">Đang tải hồ sơ…</p>');
     try {
       const t = await api(`/listings/${encodeURIComponent(id)}`);
       if (revision !== request) return;
       const saved = context.getFavorites().has(t.id);
       const canChat = !context.getAccount() || context.getAccount().role === 'user';
-      show('detail', 'Hồ sơ gia sư', `<div class="dialog-profile">${avatar(t.name, t.portrait)}<div><h3>${escape(t.name)} <span class="verified" aria-label="Hồ sơ đã duyệt">${icon('badge')}</span></h3><p>${escape(t.title)}</p><p>${icon('pin')} ${escape(t.district)}, ${escape(t.city)}</p></div></div>
+      show('detail', 'Hồ sơ gia sư', `<div class="dialog-profile">${avatar(t.name, t.portrait)}<div><h3>${escape(t.name)} <span class="verified" role="img" aria-label="Hồ sơ đã duyệt">${icon('badge')}</span></h3><p>${escape(t.title)}</p><p>${icon('pin')} ${escape(t.district)}, ${escape(t.city)}</p></div></div>
         <div class="tags">${t.subjects.map(name => `<span class="tag">${escape(name)}</span>`).join('')}<span class="tag mode">${modes[t.mode]}</span></div>
         <div class="profile-stats"><div><span>Học phí</span><strong class="price">${money(t.rate)} / giờ</strong></div><div><span>Đang dạy</span><strong>${t.students} học viên</strong></div><div><span>Kinh nghiệm</span><strong>${t.experience} năm</strong></div></div>
         <div class="detail-copy"><h3>Giới thiệu</h3><p>${escape(t.bio)}</p><h3>Trình độ / bằng cấp</h3><p>${escape(t.qualification)}</p></div>
         <div class="form-actions split"><button type="button" class="button button-quiet" data-action="favorite" data-id="${escape(t.id)}" data-detail-favorite aria-pressed="${saved}">${icon('heart')}${saved ? 'Đã lưu' : 'Lưu hồ sơ'}</button>${canChat ? button('Nhắn tin cho gia sư', 'chat-start', { style: 'button-primary', id, icon: 'messages' }) : ''}</div>`);
-    } catch (problem) { if (revision === request) show('detail', 'Hồ sơ gia sư', note(problem.message, 'warn')); }
+    } catch (problem) { if (revision === request) show('detail', 'Hồ sơ gia sư', note(problem.message, 'warn') + button('Thử tải lại hồ sơ', 'detail-retry', { id })); }
   }
 
   function saved() {
+    const { loading, loadError } = context.getCatalogState();
+    if (loading) return show('saved', 'Gia sư đã lưu', '<p class="loading" role="status">Đang tải gia sư…</p>');
+    if (loadError) return show('saved', 'Gia sư đã lưu', emptyState('warning', 'Không thể tải gia sư', loadError, '<button type="button" class="text-button" data-action="refresh">Thử lại</button>'));
     const favorites = context.getFavorites();
     const records = context.getListings().filter(tutor => favorites.has(tutor.id));
     show('saved', 'Gia sư đã lưu', records.length ? `<div class="tutor-grid">${records.map(tutor => context.card(tutor, favorites)).join('')}</div>` : emptyState('heart', 'Chưa lưu gia sư nào', 'Chọn biểu tượng trái tim trên hồ sơ để xem lại sau.'), { wide: records.length > 1 });
   }
 
   function subjects() {
-    const subjects = context.getConfig()?.subjects ?? [];
+    const config = context.getConfig();
+    if (!config) {
+      const { loadError } = context.getCatalogState();
+      return show('subjects', 'Tất cả môn học', loadError
+        ? emptyState('warning', 'Không thể tải môn học', loadError, '<button class="text-button" type="button" data-action="refresh">Thử lại</button>')
+        : '<p class="loading" role="status">Đang tải môn học…</p>');
+    }
+    const subjects = config.subjects;
     show('subjects', 'Tất cả môn học', `<div class="tags subject-dialog">${subjects.map(name => button(escape(name), 'choose-subject', { id: name })).join('')}</div>`);
   }
 
@@ -104,8 +135,8 @@ export function createDialogs(context) {
       ${field('Tỉnh / Thành phố hoặc Quận / Huyện', input('query', '', 'type="search" placeholder="Ví dụ: Quận 3, TP. Hồ Chí Minh" maxlength="100" required'))}
       ${error}<button type="submit" class="button button-primary">Tìm khu vực</button></form>
       <div class="area-results" aria-live="polite"></div>
-      ${required ? '' : `<div class="form-actions">${button('Dùng vị trí của tôi', 'gps', { icon: 'locate' })}</div>`}
-      <p class="attribution">Địa danh từ <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a></p>`, { required });
+      ${required ? '' : `<div class="form-actions">${context.getAccount()?.role === 'admin' ? button('Toàn quốc', 'nationwide', { icon: 'map' }) : ''}${button('Dùng vị trí của tôi', 'gps', { icon: 'locate' })}</div>`}
+      <p class="attribution">Địa danh từ <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a></p>`);
     dialog.querySelector('[name="query"]').focus();
   }
 
@@ -164,7 +195,7 @@ export function createDialogs(context) {
       return;
     }
     const title = type === 'edit' ? 'Sửa tin đăng' : requestKinds[type];
-    const request = show('request', title, '<p class="loading">Đang tải biểu mẫu…</p>', { wide: true });
+    const request = show('request', title, '<p class="loading" role="status">Đang tải biểu mẫu…</p>', { wide: true });
     try {
       const cities = type === 'edit' ? [] : await api('/areas');
       if (request !== revision) return;
@@ -196,12 +227,12 @@ export function createDialogs(context) {
           if (latitude.value && longitude.value && latitude.validity.valid && longitude.validity.valid) picker?.pin(latitude.valueAsNumber, longitude.valueAsNumber);
         });
       }
-    } catch (problem) { if (request === revision) show('request', title, note(problem.message, 'warn')); }
+    } catch (problem) { if (request === revision) show('request', title, note(problem.message, 'warn') + button('Thử tải lại biểu mẫu', 'request', { id: type })); }
   }
 
   async function reviews(quiet = false) {
     if (context.getAccount()?.role !== 'admin') return;
-    const request = quiet ? revision : show('reviews', 'Duyệt yêu cầu', '<p class="loading">Đang tải yêu cầu…</p>', { wide: true });
+    const request = quiet ? revision : show('reviews', 'Duyệt yêu cầu', '<p class="loading" role="status">Đang tải yêu cầu…</p>', { wide: true });
     try {
       const records = await api('/reviews');
       if (revision !== request) return;
@@ -209,7 +240,7 @@ export function createDialogs(context) {
       const pending = records.filter(record => record.status === 'pending').length;
       const empty = emptyState('shield', 'Chưa có yêu cầu', 'Hồ sơ gia sư, thay đổi vị trí và yêu cầu ngừng dạy sẽ xuất hiện ở đây.');
       show('reviews', 'Duyệt yêu cầu', records.length ? `<div class="review-list">${records.map(record => `<article class="review-item"><div><h3>${escape(record.name)}</h3><p>${requestKinds[record.kind]} · ${formatDate(record.createdAt)}</p></div><span class="status ${record.status}">${statusLabel[record.status]}</span>${button(record.status === 'pending' ? 'Xem và duyệt' : 'Xem chi tiết', 'review-detail', { id: record.id })}</article>`).join('')}</div>` : empty, { wide: true, description: `${pending} yêu cầu đang chờ duyệt` });
-    } catch (problem) { if (request === revision) show('reviews', 'Duyệt yêu cầu', note(problem.message, 'warn')); }
+    } catch (problem) { if (request === revision) show('reviews', 'Duyệt yêu cầu', note(problem.message, 'warn') + button('Thử tải lại yêu cầu', 'reviews')); }
   }
 
   function reviewDetail(id) {
@@ -239,11 +270,11 @@ export function createDialogs(context) {
     if (!context.getAccount()) return auth(false, inbox);
     activeChat = id;
     noticeChat = '';
-    inboxSession = show('inbox', 'Tin nhắn', '<div class="chat-layout"><div class="chat-list" role="group" aria-label="Cuộc trò chuyện"></div><div class="chat-main"><p class="loading">Đang tải tin nhắn…</p></div></div>', { wide: true });
+    inboxSession = show('inbox', 'Tin nhắn', '<div class="chat-layout"><div class="chat-list" role="group" aria-label="Cuộc trò chuyện"></div><div class="chat-main"><p class="loading" role="status">Đang tải tin nhắn…</p></div></div>', { wide: true });
     refreshInbox();
   }
 
-  function chatPanel(chat, draft) {
+  function chatPanel(chat) {
     const me = context.getAccount();
     const readonly = chat.mode === 'readonly';
     const confirmed = chat.learner ? chat.learnerConfirmed : chat.tutorConfirmed;
@@ -252,7 +283,7 @@ export function createDialogs(context) {
     return `<div class="chat-peer">${avatar(chat.peerName, chat.portrait)}<h3>${escape(chat.peerName)}</h3>${readonly ? '<span class="status pending">Chỉ đọc</span>' : ''}</div>
       <div class="chat-confirm"><p>${escape(state)}</p>${!readonly && !confirmed ? button(chat.learner ? 'Xác nhận học' : 'Xác nhận dạy', 'confirm-class', { id: chat.id, icon: 'check' }) : ''}</div>
       <div class="chat-messages" aria-live="polite">${messages}</div>
-      ${readonly ? note('Gia sư đang chờ duyệt ngừng dạy. Cuộc trò chuyện chỉ đọc.', 'warn') : `<form class="chat-form" data-form="message" data-id="${escape(chat.id)}"><input name="body" aria-label="Tin nhắn" placeholder="Nhập tin nhắn…" maxlength="2000" required value="${escape(draft)}"><button class="button button-primary" type="submit" aria-label="Gửi tin nhắn">${icon('send')}</button>${error}</form>`}`;
+      ${readonly ? note('Gia sư đang chờ duyệt ngừng dạy. Cuộc trò chuyện chỉ đọc.', 'warn') : `<form class="chat-form" data-form="message" data-id="${escape(chat.id)}"><input name="body" aria-label="Tin nhắn" placeholder="Nhập tin nhắn…" maxlength="2000" required><button class="button button-primary" type="submit" aria-label="Gửi tin nhắn">${icon('send')}</button>${error}</form>`}`;
   }
 
   async function refreshInbox() {
@@ -268,7 +299,9 @@ export function createDialogs(context) {
       }
       if (!activeChat && !noticeChat) activeChat = conversations[0]?.id ?? '';
       const sidebar = dialog.querySelector('.chat-list');
-      sidebar.innerHTML = `${conversations.map(chat => `<button type="button" class="chat-row ${chat.id === activeChat ? 'current' : ''}" data-dialog="chat-open" data-value="${escape(chat.id)}">${avatar(chat.peerName, chat.portrait)}<span><strong>${escape(chat.peerName)}</strong><small>${chat.mode === 'readonly' ? 'Chỉ đọc' : 'Cuộc trò chuyện'}</small></span></button>`).join('')}${unavailable.map(item => `<button class="chat-tombstone" type="button" data-dialog="chat-unavailable" data-value="${escape(item.id)}">${icon('warning')}${escape(item.message)}</button>`).join('') || (!conversations.length ? '<p class="loading">Chưa có cuộc trò chuyện</p>' : '')}`;
+      const selectedControl = sidebar.contains(document.activeElement) && controlSelector(document.activeElement);
+      sidebar.innerHTML = `${conversations.map(chat => `<button type="button" aria-current="${chat.id === activeChat}" class="chat-row ${chat.id === activeChat ? 'current' : ''}" data-dialog="chat-open" data-value="${escape(chat.id)}">${avatar(chat.peerName, chat.portrait)}<span><strong>${escape(chat.peerName)}</strong><small>${chat.mode === 'readonly' ? 'Chỉ đọc' : 'Cuộc trò chuyện'}</small></span></button>`).join('')}${unavailable.map(item => `<button class="chat-tombstone" type="button" data-dialog="chat-unavailable" data-value="${escape(item.id)}">${icon('warning')}${escape(item.message)}</button>`).join('') || (!conversations.length ? '<p class="loading">Chưa có cuộc trò chuyện</p>' : '')}`;
+      if (selectedControl) (sidebar.querySelector(selectedControl) ?? dialog.querySelector('#dialog-title')).focus({ preventScroll: true });
       const panel = dialog.querySelector('.chat-main');
       if (!activeChat) {
         panel.innerHTML = noticeChat ? emptyState('warning', 'Gia sư không tồn tại', 'Cuộc trò chuyện đã được ẩn.') : emptyState('messages', 'Hộp thư EduV', 'Mở hồ sơ gia sư để bắt đầu trò chuyện.');
@@ -277,11 +310,14 @@ export function createDialogs(context) {
       const chat = await api(`/conversations/${encodeURIComponent(activeChat)}`);
       if (kind !== 'inbox' || currentRevision !== revision || sequence !== inboxSequence) return;
       const existingInput = panel.querySelector(`form[data-id="${chat.id}"] input`);
+      const composer = existingInput?.form;
       const focused = existingInput && document.activeElement === existingInput;
       const selection = focused ? [existingInput.selectionStart, existingInput.selectionEnd] : null;
       const previousScroll = panel.querySelector('.chat-messages');
       const keepScroll = previousScroll && existingInput && previousScroll.scrollHeight - previousScroll.scrollTop - previousScroll.clientHeight > 40;
-      panel.innerHTML = chatPanel(chat, existingInput?.value ?? '');
+      panel.innerHTML = chatPanel(chat);
+      const newComposer = panel.querySelector('.chat-form');
+      if (composer && newComposer) newComposer.replaceWith(composer);
       const thread = panel.querySelector('.chat-messages');
       thread.scrollTop = keepScroll ? previousScroll.scrollTop : thread.scrollHeight;
       const nextInput = panel.querySelector('.chat-form input');
@@ -293,17 +329,21 @@ export function createDialogs(context) {
         activeChat = '';
         return refreshInbox();
       }
-      dialog.querySelector('.chat-main').innerHTML = note(problem.message, 'warn');
+      dialog.querySelector('.chat-main').innerHTML = note(problem.message, 'warn') + button('Thử tải lại tin nhắn', 'inbox-retry');
     }
   }
 
-  dialog.addEventListener('cancel', event => { if (locked) event.preventDefault(); });
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
     picker?.remove();
     picker = null;
     kind = '';
-    locked = false;
+    document.body.append(toast);
+    if (opener && !opener.isConnected) {
+      const selector = controlSelector(opener);
+      (selector && document.querySelector(selector) || document.getElementById('explore-title')).focus({ preventScroll: true });
+    }
+    opener = null;
     revision++;
   });
 
@@ -311,8 +351,15 @@ export function createDialogs(context) {
     const clicked = event.target.closest('[data-dialog]');
     if (!clicked) return;
     const { dialog: action, value } = clicked.dataset;
+    const pending = ['logout', 'chat-start', 'confirm-class'].includes(action);
+    if (pending) {
+      clicked.disabled = true;
+      clicked.setAttribute('aria-busy', 'true');
+    }
     try {
       if (action === 'close') close();
+      if (action === 'detail-retry') detail(value);
+      if (action === 'inbox-retry') inbox(activeChat);
       if (action === 'auth-switch') auth(value === 'register');
       if (action === 'demo') {
         const form = dialog.querySelector('form');
@@ -331,20 +378,26 @@ export function createDialogs(context) {
       if (action === 'reviews') reviews();
       if (action === 'review-detail') reviewDetail(value);
       if (action === 'gps') context.locate();
+      if (action === 'nationwide' && context.getAccount()?.role === 'admin') { context.showNationwide(); close(); }
       if (action === 'choose-subject') { close(); context.setSubject(value); }
       if (action === 'choose-area') {
         const place = areaMatches.find(item => item.id === Number(value));
-        if (place) { context.setArea(place); locked = false; close(); }
+        if (place) { context.setArea(place); close(); }
       }
       if (action === 'chat-start') await startChat(value);
       if (action === 'chat-open') { activeChat = value; noticeChat = ''; refreshInbox(); }
       if (action === 'chat-unavailable') { noticeChat = value; activeChat = ''; refreshInbox(); }
       if (action === 'confirm-class') {
-        clicked.disabled = true;
-        try { await api(`/conversations/${encodeURIComponent(value)}/confirm`, {}); await refreshInbox(); }
-        finally { clicked.disabled = false; }
+        await api(`/conversations/${encodeURIComponent(value)}/confirm`, {});
+        await refreshInbox();
       }
     } catch (problem) { context.toast(problem.message); }
+    finally {
+      if (pending) {
+        clicked.disabled = false;
+        clicked.removeAttribute('aria-busy');
+      }
+    }
   });
 
   dialog.addEventListener('submit', event => {
@@ -381,8 +434,8 @@ export function createDialogs(context) {
       }
       if (action === 'message') {
         await api(`/conversations/${encodeURIComponent(form.dataset.id)}/messages`, { body: data.body });
-        const current = dialog.querySelector('.chat-form input');
-        if (current?.value === data.body) current.value = '';
+        const current = form.elements.body;
+        if (current.value === data.body) current.value = '';
         await refreshInbox();
       }
     });
@@ -395,6 +448,7 @@ export function createDialogs(context) {
     if (kind === 'account' && target === 'account') account();
     if (kind === 'reviews' && target === 'reviews') reviews(true);
     if (kind === 'saved' && target === 'saved') saved();
+    if (kind === 'subjects' && target === 'config') subjects();
     if (kind === 'detail' && target === 'saved') {
       const trigger = dialog.querySelector('[data-detail-favorite]');
       if (trigger) {

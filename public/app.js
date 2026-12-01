@@ -1,9 +1,10 @@
-import { api, areaKey, avatar, emptyState, escape, fold, hydrateIcons, icon, modes, money } from './ui.js';
+import { api, areaKey, avatar, controlSelector, emptyState, escape, fold, hydrateIcons, icon, modes, money } from './ui.js';
 import { createDialogs } from './dialogs.js';
 import { createMap } from './map.js';
 
 const byId = id => document.getElementById(id);
 const defaultArea = { name: 'TP. Hồ Chí Minh', city: 'TP. Hồ Chí Minh', lat: 10.7875, lng: 106.6932, zoom: 13, kind: 'ADM1' };
+const nationwide = { name: 'Toàn quốc', lat: 16, lng: 106, zoom: 5, kind: 'country' };
 const popular = [ ['Toán', 'calculator'], ['Tiếng Anh', 'languages'], ['Ngữ văn', 'book'], ['Vật lý', 'atom'], ['Hóa học', 'flask'], ['Tin học', 'laptop'] ];
 const stored = (key, fallback) => {
   try { return JSON.parse(sessionStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -23,6 +24,8 @@ let requestSequence = 0;
 let accountSequence = 0;
 let loading = true;
 let loadError = '';
+let previousCards = '';
+let locating = false;
 
 function toast(message) {
   const node = byId('toast');
@@ -59,23 +62,27 @@ function tutorCard(tutor, favorites) {
   const id = escape(t.id);
   const saved = favorites.has(t.id);
   return `<article class="tutor-card" data-card="${id}">
-    <button type="button" class="icon-button save ${saved ? 'saved' : ''}" data-action="favorite" data-id="${id}" aria-pressed="${saved}" aria-label="${saved ? 'Bỏ lưu' : 'Lưu'} ${escape(t.name)}">${icon('heart')}</button>
-    <div class="card-profile">${avatar(t.name, t.portrait)}<div class="profile-text"><h3 class="profile-name"><button type="button" data-action="detail" data-id="${id}">${escape(t.name)}</button><span class="verified" title="Hồ sơ đã duyệt" aria-label="Hồ sơ đã duyệt">${icon('badge')}</span></h3><p class="profile-title">${escape(t.title)}</p></div></div>
+    <button type="button" class="icon-button save ${saved ? 'saved' : ''}" data-action="favorite" data-id="${id}" aria-pressed="${saved}" aria-label="Lưu ${escape(t.name)}">${icon('heart')}</button>
+    <div class="card-profile">${avatar(t.name, t.portrait)}<div class="profile-text"><h3 class="profile-name"><button type="button" data-action="detail" data-id="${id}">${escape(t.name)}</button><span class="verified" role="img" title="Hồ sơ đã duyệt" aria-label="Hồ sơ đã duyệt">${icon('badge')}</span></h3><p class="profile-title">${escape(t.title)}</p></div></div>
     <div class="tags">${t.subjects.map(tag => `<span class="tag">${escape(tag)}</span>`).join('')}<span class="tag mode">${icon(t.mode === 'offline' ? 'person-pin' : 'video')}${modes[t.mode]}</span></div>
     <div class="card-meta"><span>${icon('pin')}${escape(t.district)}</span><span>${icon('users')}${t.students} học viên</span>${t.rating == null ? '' : `<span class="rating">${icon('star')}${t.rating.toFixed(1)} <small>(${t.reviewCount})</small></span>`}</div>
     <div class="card-footer"><span class="price">${money(t.rate)} <small>/ giờ</small></span><button type="button" class="button button-quiet" data-action="detail" data-id="${id}" aria-label="Xem hồ sơ ${escape(t.name)}">Xem hồ sơ</button></div>
   </article>`;
 }
 
+function matchesArea(tutor) {
+  if (area.kind === 'country') return true;
+  if (area.kind === 'gps') return distance(tutor, area) <= 25;
+  if (areaKey(tutor.city) !== areaKey(area.city)) return false;
+  if (area.kind === 'ADM2' || area.kind === 'ADM2H') return areaKey(tutor.district) === areaKey(area.name);
+  return area.kind !== 'ADM1H' || distance(tutor, area) <= 55;
+}
+
 function filteredListings() {
   if (mustChooseArea) return [];
   const words = fold(query).split(/\s+/).filter(Boolean);
   const list = listings.filter(tutor => {
-    const sameCity = areaKey(tutor.city) === areaKey(area.city);
-    const sameDistrict = areaKey(tutor.district) === areaKey(area.name);
-    if (area.kind === 'gps' ? distance(tutor, area) > 25
-      : area.kind === 'ADM2' || area.kind === 'ADM2H' ? !sameCity || !sameDistrict
-      : area.kind === 'ADM1H' ? !sameCity || distance(tutor, area) > 55 : !sameCity) return false;
+    if (!matchesArea(tutor)) return false;
     if (subject && !tutor.subjects.includes(subject)) return false;
     if (mode !== 'all' && tutor.mode !== mode && tutor.mode !== 'both') return false;
     const haystack = fold([tutor.name, tutor.title, ...tutor.subjects, tutor.district].join(' '));
@@ -95,48 +102,76 @@ function render() {
   byId('hero-area').textContent = label;
   byId('area-label').textContent = label;
   byId('map-area').textContent = label;
-  byId('result-count').textContent = loading ? 'Đang tải gia sư…' : loadError ? 'Không thể tải danh sách gia sư' : mustChooseArea ? 'Nhập khu vực để xem gia sư.' : `${list.length} gia sư ${area.kind === 'gps' ? 'gần vị trí của bạn' : `tại ${area.name}`}`;
-  byId('map-counter').innerHTML = `<span></span> ${loading ? 'Đang tải' : `${list.length} gia sư`}`;
+  byId('map-title').textContent = area.kind === 'country' ? 'Gia sư toàn quốc' : 'Gia sư quanh bạn';
+  const scope = area.kind === 'country' ? 'trên toàn quốc' : area.kind === 'gps' ? 'gần vị trí của bạn' : `tại ${area.name}`;
+  const resultCount = loading ? 'Đang tải gia sư…' : loadError ? 'Không thể tải danh sách gia sư' : mustChooseArea ? 'Nhập khu vực để xem gia sư.' : `${list.length} gia sư ${scope}`;
+  if (byId('result-count').textContent !== resultCount) byId('result-count').textContent = resultCount;
+  byId('map-counter').innerHTML = `<span></span> ${loading ? 'Đang tải' : loadError ? 'Chưa tải được' : `${list.length} gia sư`}`;
   for (const node of document.querySelectorAll('[data-mode]')) {
     const selected = mode === node.dataset.mode;
     node.classList.toggle('selected', selected);
     node.setAttribute('aria-pressed', selected);
   }
   for (const node of document.querySelectorAll('.subjects [data-subject]')) node.setAttribute('aria-pressed', node.dataset.subject === subject);
+  const focused = document.activeElement;
+  const selector = controlSelector(focused);
   const active = byId('active-filters');
   active.hidden = !query && !subject;
   active.innerHTML = `${subject ? `<button class="filter selected" type="button" data-action="clear-subject">${escape(subject)} ${icon('x')}</button>` : ''}${query ? `<button class="filter selected" type="button" data-action="clear-search">“${escape(query)}” ${icon('x')}</button>` : ''}`;
   const cards = byId('tutor-cards');
   cards.setAttribute('aria-busy', loading);
   const favorites = getFavorites();
-  if (loading) cards.innerHTML = '';
-  else if (loadError) cards.innerHTML = emptyState('warning', 'Không thể tải gia sư', loadError, '<button class="text-button" type="button" data-action="refresh">Thử lại</button>');
-  else if (list.length) cards.innerHTML = list.map(tutor => tutorCard(tutor, favorites)).join('');
-  else if (mustChooseArea) cards.innerHTML = emptyState('pin', 'Chọn khu vực để bắt đầu', 'Nhập Tỉnh / Thành phố hoặc Quận / Huyện.', '<button class="button button-quiet" type="button" data-action="area">Nhập khu vực</button>');
-  else cards.innerHTML = emptyState('search', 'Chưa có gia sư phù hợp', 'Thử đổi khu vực, môn học hoặc hình thức học.', '<button class="text-button" type="button" data-action="clear">Xóa bộ lọc</button>');
-  map?.showTutors(list, mustChooseArea ? null : area);
+  let content;
+  if (loading) content = '<div class="tutor-card skeleton" aria-hidden="true"><i></i><i></i><i></i></div>'.repeat(2);
+  else if (loadError) content = emptyState('warning', 'Không thể tải gia sư', loadError, '<button class="text-button" type="button" data-action="refresh">Thử lại</button>');
+  else if (list.length) content = list.map(tutor => tutorCard(tutor, favorites)).join('');
+  else if (mustChooseArea) content = emptyState('pin', 'Chọn khu vực để bắt đầu', 'Nhập Tỉnh / Thành phố hoặc Quận / Huyện.', '<button class="button button-quiet" type="button" data-action="area">Nhập khu vực</button>');
+  else content = emptyState('search', 'Chưa có gia sư phù hợp', 'Thử đổi khu vực, môn học hoặc hình thức học.', '<button class="text-button" type="button" data-action="clear">Xóa bộ lọc</button>');
+  if (content !== previousCards) {
+    cards.innerHTML = content;
+    previousCards = content;
+  }
+  if (selector && !focused.isConnected) {
+    (document.querySelector(selector) ?? byId('explore-title')).focus({ preventScroll: true });
+  }
+  map?.showTutors(loadError || loading ? [] : list, mustChooseArea ? null : area);
 }
 
 function setArea(next) {
   area = next;
   mustChooseArea = false;
-  sessionStorage.setItem('eduv-area', JSON.stringify(area));
-  sessionStorage.removeItem('eduv-area-required');
+  if (account?.role !== 'admin') {
+    sessionStorage.setItem('eduv-area', JSON.stringify(area));
+    sessionStorage.removeItem('eduv-area-required');
+  }
   map?.setArea(area);
   render();
 }
 
 function locate() {
   if (!navigator.geolocation) return dialogs.area(false, 'Trình duyệt không hỗ trợ GPS. Hãy nhập khu vực.');
-  const button = document.querySelector('.locate');
-  button.disabled = true;
+  if (locating) return;
+  const buttons = document.querySelectorAll('.locate, [data-dialog="gps"]');
+  const setPending = pending => {
+    locating = pending;
+    for (const button of buttons) {
+      button.disabled = pending;
+      button.setAttribute('aria-busy', String(pending));
+    }
+  };
+  setPending(true);
+  const requester = account?.id;
+  toast('Đang xác định vị trí của bạn…');
   navigator.geolocation.getCurrentPosition(({ coords }) => {
-    button.disabled = false;
+    setPending(false);
+    if (account?.id !== requester) return;
     setArea({ name: 'Vị trí của tôi', kind: 'gps', lat: coords.latitude, lng: coords.longitude, zoom: 13 });
     if (dialogs.current() === 'area') dialogs.close();
   }, error => {
-    button.disabled = false;
+    setPending(false);
+    if (account?.id !== requester) return;
     if (error.code === 1) {
+      if (account?.role === 'admin') return dialogs.area(false, 'Bạn đã từ chối GPS. Hãy chọn khu vực hoặc xem toàn quốc.');
       mustChooseArea = true;
       sessionStorage.setItem('eduv-area-required', 'true');
       render();
@@ -162,7 +197,20 @@ async function refreshListings() {
 }
 
 function setAccount(next, reconnect = true) {
+  const wasAdmin = account?.role === 'admin';
   account = next;
+  const isAdmin = account?.role === 'admin';
+  if (wasAdmin !== isAdmin) {
+    area = isAdmin ? nationwide : stored('eduv-area', defaultArea);
+    mustChooseArea = !isAdmin && stored('eduv-area-required', false);
+    map?.setArea(mustChooseArea ? defaultArea : area);
+  }
+  const overview = byId('account-overview');
+  overview.hidden = !isAdmin;
+  for (const node of overview.querySelectorAll('[data-count]')) {
+    const count = account?.accountCounts?.[node.dataset.count];
+    node.textContent = isAdmin ? (Number.isInteger(count) ? count.toLocaleString('vi-VN') : 'Chưa có số liệu') : '';
+  }
   const accountButton = byId('account-link');
   accountButton.innerHTML = `${icon('user')}<span>${escape(account ? account.name : 'Đăng nhập')}</span>`;
   const work = byId('work-link');
@@ -191,15 +239,20 @@ function connectEvents() {
   events.addEventListener('reviews', () => dialogs.refresh('reviews'));
 }
 
-function setSubject(next) {
-  subject = next === subject ? '' : next;
-  render();
+function focusResults() {
+  byId('explore-title').focus({ preventScroll: true });
   byId('explore').scrollIntoView({ block: 'start' });
 }
 
+function setSubject(next) {
+  subject = next === subject ? '' : next;
+  render();
+  focusResults();
+}
+
 const dialogs = createDialogs({
-  getConfig: () => config, getAccount: () => account, getArea: () => area, getFavorites, getListings: () => listings,
-  onAccount: next => { accountSequence++; setAccount(next); }, refreshAccount, setArea, setSubject, locate, toast, card: tutorCard,
+  getConfig: () => config, getAccount: () => account, getArea: () => area, getFavorites, getListings: () => listings, getCatalogState: () => ({ loading, loadError }),
+  onAccount: next => { accountSequence++; setAccount(next); }, refreshAccount, setArea, showNationwide: () => setArea(nationwide), setSubject, locate, toast, card: tutorCard,
 });
 
 document.addEventListener('click', async event => {
@@ -222,7 +275,15 @@ document.addEventListener('click', async event => {
     if (action === 'all-subjects') dialogs.subjects();
     if (action === 'area') dialogs.area(mustChooseArea);
     if (action === 'gps') locate();
-    if (action === 'refresh') await refreshListings();
+    if (action === 'refresh' && !loading) {
+      loading = true;
+      loadError = '';
+      render();
+      if (!config) dialogs.refresh('config');
+      dialogs.refresh('saved');
+      if (config) await refreshListings();
+      else await start();
+    }
     if (['clear', 'clear-subject'].includes(action)) subject = '';
     if (['clear', 'clear-search'].includes(action)) { query = ''; byId('search-input').value = ''; }
     if (action === 'clear') mode = 'all';
@@ -235,7 +296,7 @@ byId('search-form').addEventListener('submit', event => {
   query = byId('search-input').value.trim();
   subject = '';
   render();
-  byId('explore').scrollIntoView({ block: 'start' });
+  focusResults();
 });
 byId('search-input').addEventListener('search', event => {
   if (!event.target.value) { query = ''; render(); }
@@ -246,18 +307,24 @@ hydrateIcons();
 byId('subject-buttons').innerHTML = popular.map(([name, symbol], index) => `<button type="button" class="subject" data-subject="${escape(name)}" aria-pressed="false"><span class="subject-icon tone-${index}">${icon(symbol)}</span>${escape(name)}</button>`).join('') + `<button type="button" class="subject" data-action="all-subjects"><span class="subject-icon">${icon('grid')}</span>Môn khác</button>`;
 
 async function start() {
-  const [settings, signedIn] = await Promise.all([api('/config'), api('/me')]);
-  config = settings;
-  map = createMap(byId('map'), settings.tileUrl, defaultArea);
-  map?.setArea(mustChooseArea ? defaultArea : area);
-  setAccount(signedIn, false);
-  if (mustChooseArea) dialogs.area(true);
-  await refreshListings();
-  connectEvents();
+  try {
+    const [settings, signedIn] = await Promise.all([api('/config'), api('/me')]);
+    config = settings;
+    dialogs.refresh('config');
+    map = createMap(byId('map'), settings.tileUrl, defaultArea);
+    map?.setArea(mustChooseArea ? defaultArea : area);
+    setAccount(signedIn, false);
+    if (mustChooseArea) dialogs.area(true);
+    await refreshListings();
+    connectEvents();
+  } catch (error) {
+    loading = false;
+    loadError = error.message;
+    dialogs.refresh('config');
+    render();
+    dialogs.refresh('saved');
+  }
 }
 
-start().catch(error => {
-  loading = false;
-  loadError = error.message;
-  render();
-});
+render();
+start();

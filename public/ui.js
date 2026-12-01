@@ -62,11 +62,24 @@ export function emptyState(symbol, heading, copy, action = '') {
   return `<div class="empty">${icon(symbol)}<h3>${escape(heading)}</h3><p>${escape(copy)}</p>${action}</div>`;
 }
 
+// A catalog or dialog refresh may replace the button that currently has focus.
+export function controlSelector(control) {
+  if (!control?.matches('[data-action], [data-dialog]')) return '';
+  return ['data-action', 'data-dialog', 'data-value', 'data-id', 'aria-label']
+    .filter(name => control.hasAttribute(name))
+    .map(name => `[${name}="${CSS.escape(control.getAttribute(name))}"]`).join('');
+}
+
 export async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
-  const response = await fetch(`/api${path}`, { method, ...(body === undefined ? {} : {
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  }) });
-  const result = await response.json();
+  let response, result;
+  try {
+    response = await fetch(`/api${path}`, { method, ...(body === undefined ? {} : {
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }) });
+    result = await response.json();
+  } catch {
+    throw new Error('Chưa kết nối được với EduV. Hãy kiểm tra kết nối và thử lại.');
+  }
   if (!response.ok) throw Object.assign(new Error(result.error ?? 'Không thể kết nối với EduV.'), { status: response.status });
   return result;
 }
