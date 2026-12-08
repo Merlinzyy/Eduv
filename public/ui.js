@@ -1,3 +1,5 @@
+import { getToken } from './auth.js';
+
 const icons = {
   brand: '<path d="M12 7c-3.1-2.1-6.2-2.5-9-1.6v12c3.1-.8 6.2-.3 9 1.7 2.8-2 5.9-2.5 9-1.7v-12c-2.8-.9-5.9-.5-9 1.6v12.1M6.5 9.3l2.2.4M6.5 12.5l2.2.4m6.6-3.2 2.2-.4m-2.2 3.6 2.2-.4"/>',
   compass: '<circle cx="12" cy="12" r="9"/><path d="m15.8 8.2-2.1 5.5-5.5 2.1 2.1-5.5 5.5-2.1Z"/>',
@@ -24,11 +26,20 @@ const icons = {
   users: '<path d="M14.5 20v-1.4c0-2.5-2.5-3.8-5.5-3.8s-5.5 1.3-5.5 3.8V20m17.2 0v-1.2c0-2-1.2-3.3-3.6-3.8m-1.8-10a3.5 3.5 0 0 1 0 6.8"/><circle cx="9" cy="8.5" r="3.5"/>',
   star: '<path d="m12 3 2.7 5.7 6.3.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.3-.9L12 3Z"/>',
   badge: '<path fill="currentColor" stroke="none" d="m12 1 2.7 2 3.3.2 1.3 3 2.7 2-.6 3.2.6 3.4-2.7 2-1.3 3-3.3.2-2.7 2-2.7-2-3.3-.2-1.3-3-2.7-2 .6-3.4-.6-3.2 2.7-2 1.3-3 3.3-.2L12 1Z"/><path d="m7.7 11.9 2.8 2.7 5.3-5.2" stroke="white" stroke-width="2.4"/>',
-  x: '<path d="m6 6 12 12M18 6 6 18"/>', check: '<path d="m5 12 4 4L19 6"/>',
+  x: '<path d="m6 6 12 12M18 6 6 18"/>',
+  minus: '<path d="M5 12h14"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"/>',
   send: '<path d="m3 11 18-8-8 18-2.5-7.5L3 11Zm7.5 2.5L21 3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   warning: '<path d="m12 3 10 17H2L12 3Z"/><path d="M12 9v4m0 3h.01"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/>',
+  paperclip: '<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 1 1 5.7 5.7l-9.2 9.2a2 2 0 1 1-2.8-2.8l8.5-8.5"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  wallet: '<path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5"/>',
+  'credit-card': '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 
 export function icon(name) {
@@ -49,11 +60,40 @@ export const areaKey = (value = '') => fold(value).replace(/^(?:thanh pho|tinh|q
 export const modes = { online: 'Online', offline: 'Offline', both: 'Online & Offline' };
 export const requestKinds = { apply: 'Đăng ký làm gia sư', location: 'Đổi vị trí dạy', resign: 'Ngừng làm gia sư' };
 export const roles = { user: 'Người dùng', tutor: 'Gia sư', admin: 'Quản trị viên' };
-export const money = amount => `${new Intl.NumberFormat('vi-VN').format(amount)}đ`;
+export const classStatuses = {
+  pending: 'Chờ học viên xác nhận',
+  awaiting_payment: 'Chờ thanh toán',
+  active: 'Đang học (Escrow)',
+  completed: 'Đã hoàn thành',
+  cancelled: 'Đã hủy',
+};
+export const paymentStatuses = {
+  pending: 'Chờ thanh toán',
+  held_in_escrow: 'Đang tạm giữ (Escrow)',
+  released: 'Đã tất toán',
+  refunded: 'Đã hoàn tiền',
+  failed: 'Thất bại',
+};
+export const money = amount => `${new Intl.NumberFormat('vi-VN').format(Number(amount || 0))}đ`;
 export const formatDate = epoch => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short' }).format(epoch);
 
-export function avatar(name, portrait) {
-  const initials = name.trim().split(/\s+/).slice(-2).map(part => part[0]).join('').toUpperCase();
+export function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function linkifySafe(text = '') {
+  const escaped = escape(text);
+  return escaped.replace(/(https?:\/\/[^\s&lt;&gt;"]+)/gi, url => {
+    const cleanHref = url.replace(/&amp;/g, '&');
+    return `<a class="chat-link" href="${escape(cleanHref)}" target="_blank" rel="noopener noreferrer">${url}</a>`;
+  });
+}
+
+export function avatar(name = '?', portrait) {
+  const initials = String(name).trim().split(/\s+/).slice(-2).map(part => part[0] || '').join('').toUpperCase() || '?';
   if (Number.isInteger(portrait) && portrait >= 0 && portrait <= 5) return `<span class="avatar avatar-photo portrait-${portrait}" aria-hidden="true"></span>`;
   return `<span class="avatar" aria-hidden="true">${escape(initials)}</span>`;
 }
@@ -62,7 +102,6 @@ export function emptyState(symbol, heading, copy, action = '') {
   return `<div class="empty">${icon(symbol)}<h3>${escape(heading)}</h3><p>${escape(copy)}</p>${action}</div>`;
 }
 
-// A catalog or dialog refresh may replace the button that currently has focus.
 export function controlSelector(control) {
   if (!control?.matches('[data-action], [data-dialog]')) return '';
   return ['data-action', 'data-dialog', 'data-value', 'data-id', 'aria-label']
@@ -72,10 +111,20 @@ export function controlSelector(control) {
 
 export async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
   let response, result;
+  const headers = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  let payload;
+  if (body instanceof FormData) {
+    payload = body;
+  } else if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+
   try {
-    response = await fetch(`/api${path}`, { method, ...(body === undefined ? {} : {
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    }) });
+    response = await fetch(`/api${path}`, { method, headers, body: payload });
     result = await response.json();
   } catch {
     throw new Error('Chưa kết nối được với EduV. Hãy kiểm tra kết nối và thử lại.');

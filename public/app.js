@@ -1,5 +1,6 @@
 import { api, areaKey, avatar, controlSelector, emptyState, escape, fold, hydrateIcons, icon, modes, money } from './ui.js';
 import { createDialogs } from './dialogs.js';
+import { createChatController } from './chat.js';
 import { createMap } from './map.js';
 
 const byId = id => document.getElementById(id);
@@ -18,7 +19,6 @@ let listings = [];
 let account = null;
 let config = null;
 let map = null;
-let events = null;
 let timer;
 let requestSequence = 0;
 let accountSequence = 0;
@@ -64,7 +64,7 @@ function tutorCard(tutor, favorites) {
   return `<article class="tutor-card" data-card="${id}">
     <button type="button" class="icon-button save ${saved ? 'saved' : ''}" data-action="favorite" data-id="${id}" aria-pressed="${saved}" aria-label="Lưu ${escape(t.name)}">${icon('heart')}</button>
     <div class="card-profile">${avatar(t.name, t.portrait)}<div class="profile-text"><h3 class="profile-name"><button type="button" data-action="detail" data-id="${id}">${escape(t.name)}</button><span class="verified" role="img" title="Hồ sơ đã duyệt" aria-label="Hồ sơ đã duyệt">${icon('badge')}</span></h3><p class="profile-title">${escape(t.title)}</p></div></div>
-    <div class="tags">${t.subjects.map(tag => `<span class="tag">${escape(tag)}</span>`).join('')}<span class="tag mode">${icon(t.mode === 'offline' ? 'person-pin' : 'video')}${modes[t.mode]}</span></div>
+    <div class="tags">${t.resignPending ? '<span class="status rejected">Đã ngừng hoạt động</span>' : ''}${t.subjects.map(tag => `<span class="tag">${escape(tag)}</span>`).join('')}<span class="tag mode">${icon(t.mode === 'offline' ? 'person-pin' : 'video')}${modes[t.mode]}</span></div>
     <div class="card-meta"><span>${icon('pin')}${escape(t.district)}</span><span>${icon('users')}${t.students} học viên</span>${t.rating == null ? '' : `<span class="rating">${icon('star')}${t.rating.toFixed(1)} <small>(${t.reviewCount})</small></span>`}</div>
     <div class="card-footer"><span class="price">${money(t.rate)} <small>/ giờ</small></span><button type="button" class="button button-quiet" data-action="detail" data-id="${id}" aria-label="Xem hồ sơ ${escape(t.name)}">Xem hồ sơ</button></div>
   </article>`;
@@ -198,6 +198,7 @@ async function refreshListings() {
 
 function setAccount(next, reconnect = true) {
   const wasAdmin = account?.role === 'admin';
+  const prevId = account?.id;
   account = next;
   const isAdmin = account?.role === 'admin';
   if (wasAdmin !== isAdmin) {
@@ -216,28 +217,70 @@ function setAccount(next, reconnect = true) {
   const work = byId('work-link');
   work.innerHTML = `${icon(account?.role === 'admin' ? 'shield' : 'cap')}<span>${account?.role === 'admin' ? 'Duyệt yêu cầu' : account?.role === 'tutor' ? 'Quản lý gia sư' : 'Trở thành gia sư'}</span>`;
   render();
-  if (reconnect) connectEvents();
+  if (reconnect || prevId !== account?.id) {
+    if (account) {
+      chatWidget.connectSocket();
+      chatWidget.refreshInboxOnly().catch(() => {});
+    } else {
+      chatWidget.disconnectSocket();
+    }
+  }
 }
 
 async function refreshAccount() {
   const sequence = ++accountSequence;
-  const next = await api('/me');
+  const next = await api('/auth/me');
   if (sequence !== accountSequence) return;
   setAccount(next, false);
   dialogs.refresh('account');
 }
 
-function connectEvents() {
-  events?.close();
-  events = new EventSource('/api/events');
-  const maybeRefreshAccount = () => { if (account) refreshAccount().catch(error => toast(error.message)); };
-  events.addEventListener('ready', () => { refreshListings(); maybeRefreshAccount(); dialogs.refresh('inbox'); dialogs.refresh('reviews'); });
-  events.addEventListener('catalog', refreshListings);
-  events.addEventListener('account', maybeRefreshAccount);
-  events.addEventListener('inbox', () => dialogs.refresh('inbox'));
-  events.addEventListener('tutor-unavailable', () => toast('Gia sư không tồn tại'));
-  events.addEventListener('reviews', () => dialogs.refresh('reviews'));
-}
+const chatWidget = createChatController({
+  getAccount: () => account,
+  toast,
+  requireLogin: next => dialogs.auth(false, next),
+  openBankPayment: paymentData => dialogs.bankPayment(paymentData),
+  onCatalogUpdated: () => refreshListings(),
+  onAccountUpdated: () => { if (account) refreshAccount().catch(() => {}); },
+  onReviewsUpdated: () => dialogs.refresh('reviews'),
+  onAdminPaymentsUpdated: () => dialogs.refresh('payments'),
+  onAdminWithdrawalsUpdated: () => dialogs.refresh('withdrawals'),
+  onWalletUpdated: () => {
+    if (account) refreshAccount().catch(() => {});
+    dialogs.refresh('wallet');
+  },
+  onClassOrPaymentChange: () => {
+    dialogs.refresh('classes');
+    dialogs.refresh('payments');
+    refreshListings();
+    if (account) refreshAccount().catch(() => {});
+  },
+});
+
+const dialogs = createDialogs({
+  getConfig: () => config,
+  getAccount: () => account,
+  getArea: () => area,
+  getFavorites,
+  getListings: () => listings,
+  getCatalogState: () => ({ loading, loadError }),
+  onAccount: next => { accountSequence++; setAccount(next, true); },
+  refreshAccount,
+  setArea,
+  showNationwide: () => setArea(nationwide),
+  setSubject,
+  locate,
+  toast,
+  card: tutorCard,
+  startChat: tutorId => chatWidget.startWithTutor(tutorId),
+  openInbox: convId => chatWidget.open(convId),
+  launchPayment: clsId => chatWidget.launchPayment(clsId),
+  onPaymentVerified: () => {
+    chatWidget.refreshInboxOnly().catch(() => {});
+    refreshListings();
+    if (account) refreshAccount().catch(() => {});
+  },
+});
 
 function focusResults() {
   byId('explore-title').focus({ preventScroll: true });
@@ -249,11 +292,6 @@ function setSubject(next) {
   render();
   focusResults();
 }
-
-const dialogs = createDialogs({
-  getConfig: () => config, getAccount: () => account, getArea: () => area, getFavorites, getListings: () => listings, getCatalogState: () => ({ loading, loadError }),
-  onAccount: next => { accountSequence++; setAccount(next); }, refreshAccount, setArea, showNationwide: () => setArea(nationwide), setSubject, locate, toast, card: tutorCard,
-});
 
 document.addEventListener('click', async event => {
   const trigger = event.target.closest('[data-action],[data-mode],[data-subject]');
@@ -268,7 +306,7 @@ document.addEventListener('click', async event => {
   try {
     if (action === 'account') dialogs.account();
     if (action === 'work') dialogs.work();
-    if (action === 'inbox') dialogs.inbox();
+    if (action === 'inbox') await chatWidget.open();
     if (action === 'saved') dialogs.saved();
     if (action === 'detail') dialogs.detail(id);
     if (action === 'favorite') toggleFavorite(id);
@@ -308,15 +346,14 @@ byId('subject-buttons').innerHTML = popular.map(([name, symbol], index) => `<but
 
 async function start() {
   try {
-    const [settings, signedIn] = await Promise.all([api('/config'), api('/me')]);
+    const [settings, signedIn] = await Promise.all([api('/config'), api('/auth/me')]);
     config = settings;
     dialogs.refresh('config');
     map = createMap(byId('map'), settings.tileUrl, defaultArea);
     map?.setArea(mustChooseArea ? defaultArea : area);
-    setAccount(signedIn, false);
+    setAccount(signedIn, true);
     if (mustChooseArea) dialogs.area(true);
     await refreshListings();
-    connectEvents();
   } catch (error) {
     loading = false;
     loadError = error.message;

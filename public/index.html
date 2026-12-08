@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/vendor/leaflet.css">
   <link rel="stylesheet" href="/styles.css">
   <script src="/vendor/leaflet.js" defer></script>
+  <script src="/socket.io/socket.io.js" defer></script>
   <script src="/app.js" type="module"></script>
 </head>
 <body>
@@ -23,7 +24,7 @@
       <nav class="navigation" aria-label="Điều hướng chính">
         <a href="#explore" class="nav-current" data-icon-before="compass" aria-current="page">Tìm gia sư</a>
         <button type="button" data-action="saved" data-icon-before="heart">Đã lưu</button>
-        <button type="button" data-action="inbox" data-icon-before="messages">Tin nhắn</button>
+        <button type="button" data-action="inbox" data-icon-before="messages">Tin nhắn <span class="nav-badge" id="inbox-badge" hidden>0</span></button>
       </nav>
       <div class="topbar-actions">
         <button class="button button-quiet tutor-nav" type="button" data-action="work" data-icon-before="cap" id="work-link">Trở thành gia sư</button>
@@ -95,6 +96,7 @@
 
   <footer class="footer"><div class="shell footer-inner"><a href="/" class="brand footer-brand"><span class="brand-icon" data-icon="brand"></span>EduV</a><p>Kết nối gia sư và người học.</p><button class="text-button" type="button" data-action="work">Dành cho gia sư</button></div></footer>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="chat-dock"></div>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

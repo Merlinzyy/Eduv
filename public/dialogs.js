@@ -1,4 +1,8 @@
-import { api, avatar, controlSelector, emptyState, escape, formatDate, icon, modes, money, requestKinds, roles } from './ui.js';
+import { clearToken, setToken } from './auth.js';
+import {
+  api, avatar, classStatuses, controlSelector, emptyState, escape,
+  formatDate, icon, modes, money, paymentStatuses, requestKinds, roles,
+} from './ui.js';
 import { createLocationPicker } from './map.js';
 
 const button = (label, command, options = {}) => `<button type="button" class="button ${options.style || 'button-quiet'}" data-dialog="${command}"${options.id ? ` data-value="${escape(options.id)}"` : ''}>${options.icon ? icon(options.icon) : ''}${label}</button>`;
@@ -7,6 +11,15 @@ const error = '<p class="form-error" role="alert" tabindex="-1" hidden></p>';
 const field = (label, input) => `<label class="field"><span>${label}</span>${input}</label>`;
 const input = (name, value, props = '') => `<input name="${name}" value="${escape(value)}" ${props}>`;
 const statusLabel = { pending: 'Chờ duyệt', approved: 'Đã duyệt', rejected: 'Đã từ chối' };
+const walletTxLabels = {
+  escrow_hold: 'Tạm giữ Escrow',
+  escrow_release: 'Tất toán về ví khả dụng',
+  escrow_refund: 'Hoàn trả Escrow',
+  refund_credit: 'Nhận tiền hoàn hủy lớp',
+  withdrawal: 'Yêu cầu rút tiền',
+  withdrawal_approved: 'Đã duyệt chuyển khoản rút tiền',
+  withdrawal_rejected: 'Từ chối rút tiền (hoàn lại ví)',
+};
 
 export function createDialogs(context) {
   const dialog = document.getElementById('dialog');
@@ -17,11 +30,9 @@ export function createDialogs(context) {
   let authNext = null;
   let areaMatches = [];
   let reviewRecords = [];
-  let activeChat = '';
-  let noticeChat = '';
-  let inboxSequence = 0;
+  let adminTab = 'requests';
+  let currentBankPayment = null;
   let picker = null;
-  let inboxSession = 0;
 
   function close() { if (dialog.open) dialog.close(); }
 
@@ -60,14 +71,14 @@ export function createDialogs(context) {
     status.textContent = form.dataset.form === 'area' ? 'Đang tìm khu vực…' : 'Đang gửi…';
     const buttons = [...form.querySelectorAll('button[type="submit"]:enabled'), ...dialog.querySelectorAll('[data-dialog="demo"]:enabled')];
     form.setAttribute('aria-busy', 'true');
-    buttons.forEach(button => { button.disabled = true; });
+    buttons.forEach(b => { b.disabled = true; });
     submitter?.setAttribute('aria-busy', 'true');
     try { await run(); }
     catch (problem) { showError(form, problem); }
     finally {
       status.textContent = '';
       form.removeAttribute('aria-busy');
-      buttons.forEach(button => { button.disabled = false; });
+      buttons.forEach(b => { b.disabled = false; });
       submitter?.removeAttribute('aria-busy');
       if (submitter?.isConnected && !dialog.contains(document.activeElement)) submitter.focus();
     }
@@ -82,29 +93,135 @@ export function createDialogs(context) {
       ${field('Mật khẩu', input('password', '', `type="password" autocomplete="${register ? 'new-password' : 'current-password'}" ${register ? 'minlength="8" placeholder="Ít nhất 8 ký tự"' : ''} maxlength="128" required`))}
       ${error}<button class="button button-primary" type="submit">${register ? 'Đăng ký' : 'Đăng nhập'}</button></form>
       <div class="auth-switch"><span>${register ? 'Đã có tài khoản?' : 'Chưa có tài khoản?'}</span> <button type="button" class="text-button" data-dialog="auth-switch" data-value="${register ? 'login' : 'register'}">${register ? 'Đăng nhập' : 'Đăng ký'}</button></div>
-      ${!register && demoAvailable ? `<div class="demo-options"><p>Thử bằng tài khoản mẫu</p>${button('Người dùng', 'demo', { id: 'hvien' })}${button('Gia sư', 'demo', { id: 'linh' })}${button('Quản trị viên', 'demo', { id: 'admin' })}</div>` : ''}`,
-    { description: register ? 'Tài khoản mới có vai trò Người dùng.' : 'Đăng nhập để nhắn tin hoặc quản lý hồ sơ.' });
+      ${!register && demoAvailable ? `<div class="demo-options"><p>Thử bằng tài khoản mẫu (JWT riêng từng tab)</p>${button('Người dùng', 'demo', { id: 'user' })}${button('Gia sư', 'demo', { id: 'tutor' })}${button('Quản trị viên', 'demo', { id: 'admin' })}</div>` : ''}`,
+    { description: register ? 'Tài khoản mới có vai trò Người dùng.' : 'Mỗi tab trình duyệt có thể đăng nhập một vai trò độc lập.' });
   }
 
   function account() {
     const me = context.getAccount();
     if (!me) return auth(false, null);
-    show('account', 'Tài khoản của tôi', `<div class="dialog-profile">${avatar(me.name, me.listing?.portrait)}<div><h3>${escape(me.name)}</h3><p>${escape(me.email)}</p><span class="tag">${roles[me.role]}</span></div></div><div class="form-actions split">${button(me.role === 'admin' ? 'Duyệt yêu cầu' : 'Trung tâm gia sư', 'work', { icon: 'cap' })}${button('Đăng xuất', 'logout', { style: 'button-danger' })}</div>`);
+    const w = me.wallet || {};
+    const hasBalance = me.role !== 'admin';
+    show('account', 'Tài khoản của tôi', `<div class="dialog-profile">${avatar(me.name, me.listing?.portrait)}<div><h3>${escape(me.name)}</h3><p>${escape(me.email)}</p><span class="tag">${roles[me.role]}</span></div></div>
+      ${hasBalance ? `<div class="wallet-summary">
+        <div><span>Số dư khả dụng</span><strong>${money(w.availableBalance)}</strong></div>
+        <div><span>Tiền hoàn trả</span><strong>${money(w.refundBalance)}</strong></div>
+        ${me.role === 'tutor' ? `<div><span>Đang tạm giữ (Escrow)</span><strong>${money(w.escrowBalance)}</strong></div>` : ''}
+        <div><span>Chờ duyệt rút</span><strong>${money(w.pendingWithdrawalBalance)}</strong></div>
+      </div>` : ''}
+      <div class="form-actions split">
+        <div class="form-actions">
+          ${button(me.role === 'admin' ? 'Quản trị & Duyệt' : 'Trung tâm gia sư', 'work', { icon: me.role === 'admin' ? 'shield' : 'cap' })}
+          ${me.role !== 'admin' ? button('Lớp học & Giao dịch', 'my-classes', { icon: 'credit-card' }) : ''}
+          ${me.role !== 'admin' ? button('Ví & Rút tiền', 'my-wallet', { icon: 'wallet' }) : ''}
+        </div>
+        ${button('Đăng xuất', 'logout', { style: 'button-danger' })}
+      </div>`);
+  }
+
+  function bankPayment(paymentData) {
+    currentBankPayment = paymentData;
+    const { payment, bankInfo, demoReceiptText } = paymentData;
+    const feePct = ((bankInfo.platformFeeRate ?? 0.072) * 100).toFixed(1);
+    show('bank-payment', 'Thanh toán chuyển khoản Techcombank + OCR', `
+      <div class="bank-transfer-box">
+        <div class="bank-qr-col">
+          <div class="qr-card" aria-label="Mã VietQR minh họa">
+            <svg viewBox="0 0 100 100" class="qr-svg" aria-hidden="true">
+              <rect width="100" height="100" rx="8" fill="#fff"/>
+              <rect x="8" y="8" width="24" height="24" fill="#152d27"/><rect x="13" y="13" width="14" height="14" fill="#fff"/><rect x="17" y="17" width="6" height="6" fill="#087e64"/>
+              <rect x="68" y="8" width="24" height="24" fill="#152d27"/><rect x="73" y="13" width="14" height="14" fill="#fff"/><rect x="77" y="17" width="6" height="6" fill="#087e64"/>
+              <rect x="8" y="68" width="24" height="24" fill="#152d27"/><rect x="13" y="73" width="14" height="14" fill="#fff"/><rect x="17" y="77" width="6" height="6" fill="#087e64"/>
+              <path d="M40 12h8v8h-8zm12 0h8v12h-8zm-12 16h12v8H40zm16 12h12v8H56zM12 42h14v8H12zm22 0h14v12H34zm40 0h14v10H74zM42 60h18v10H42zm24 10h22v10H66zm-24 14h14v8H42z" fill="#152d27"/>
+            </svg>
+            <small>VietQR Demo · ${escape(bankInfo.bankName)}</small>
+          </div>
+        </div>
+        <dl class="review-details">
+          <div><dt>Ngân hàng nhận</dt><dd>${escape(bankInfo.bankName)} (BIN ${escape(bankInfo.bankBin)})</dd></div>
+          <div><dt>Số tài khoản</dt><dd><strong>${escape(bankInfo.accountNo)}</strong></dd></div>
+          <div><dt>Chủ tài khoản</dt><dd>${escape(bankInfo.accountHolder)}</dd></div>
+          <div><dt>Số tiền chuyển</dt><dd><strong class="price">${money(bankInfo.amount)}</strong></dd></div>
+          <div class="full"><dt>Nội dung chuyển khoản (Bắt buộc)</dt><dd><strong>${escape(bankInfo.transferContent)}</strong></dd></div>
+        </dl>
+      </div>
+      <p class="notice">${icon('shield')} Tiền được giữ an toàn (Escrow). Phí sàn ${feePct}% (${money(payment.platformFee)}), gia sư thực nhận ${money(payment.tutorNetAmount)} khi cả 2 xác nhận hoàn thành.</p>
+      <form class="form" data-form="verify-ocr" data-order-code="${escape(payment.orderCode)}">
+        ${field('Tải ảnh biên lai chuyển khoản (tùy chọn)', '<input type="file" name="receipt" accept="image/jpeg,image/png,image/webp,image/gif">')}
+        ${field('Nội dung OCR quét từ biên lai Techcombank (hoặc bấm điền mẫu Demo)', `<textarea name="ocrText" rows="4" placeholder="Ví dụ: TECHCOMBANK - STK: ${escape(bankInfo.accountNo)} - So tien: ${money(bankInfo.amount)} - Noi dung: ${escape(bankInfo.transferContent)}"></textarea>`)}
+        ${error}
+        <div class="form-actions split">
+          ${demoReceiptText ? button('Điền biên lai mẫu Techcombank (Demo)', 'fill-demo-ocr', { icon: 'sparkles' }) : '<span></span>'}
+          <button type="submit" class="button button-primary">${icon('check')} Xác minh OCR &amp; Hoàn tất</button>
+        </div>
+      </form>
+    `, { wide: true, description: `Khóa học: ${bankInfo.classTitle || 'EduV'} · Mã đơn: ${payment.orderCode}` });
+  }
+
+  async function myWallet() {
+    const me = context.getAccount();
+    if (!me) return auth(false, myWallet);
+    const reqId = show('wallet', 'Ví & Rút tiền', '<p class="loading">Đang tải thông tin ví…</p>', { wide: true });
+    try {
+      const w = await api('/payments/wallet');
+      if (revision !== reqId) return;
+      const txs = w.transactions?.length
+        ? w.transactions.slice(0, 10).map(tx => `<article class="history-item"><div><strong>${escape(walletTxLabels[tx.type] || tx.type)}</strong><span>${tx.amount >= 0 ? '+' : ''}${money(tx.amount)}</span></div><small>${formatDate(tx.createdAt)}</small>${tx.note ? `<p>${escape(tx.note)}</p>` : ''}</article>`).join('')
+        : '<p class="loading">Chưa có biến động ví.</p>';
+      const withdrawalsHtml = w.withdrawals?.length
+        ? w.withdrawals.map(wd => `<article class="history-item"><div><strong>${money(wd.amount)} → ${escape(wd.bankName)} (${escape(wd.bankAccountNo)})</strong><span class="status ${wd.status}">${statusLabel[wd.status] || wd.status}</span></div><small>${escape(wd.bankAccountHolder)} · ${formatDate(wd.createdAt)}</small>${wd.note ? `<p>${escape(wd.note)}</p>` : ''}</article>`).join('')
+        : '<p class="loading">Chưa có yêu cầu rút tiền nào.</p>';
+
+      show('wallet', 'Ví & Rút tiền', `
+        <div class="wallet-summary">
+          <div><span>Số dư khả dụng</span><strong>${money(w.availableBalance)}</strong></div>
+          <div><span>Tiền hoàn hủy lớp</span><strong>${money(w.refundBalance)}</strong></div>
+          <div><span>Đang tạm giữ (Escrow)</span><strong>${money(w.escrowBalance)}</strong></div>
+          <div><span>Chờ duyệt rút</span><strong>${money(w.pendingWithdrawalBalance)}</strong></div>
+        </div>
+        <form class="form" data-form="withdraw">
+          <h3>Gửi yêu cầu rút tiền (Có thể rút: ${money(w.withdrawableBalance)})</h3>
+          <div class="form-grid">
+            ${field('Số tiền rút (đ)', input('amount', w.withdrawableBalance > 0 ? w.withdrawableBalance : '', `type="number" min="1000" max="${Math.max(1000, w.withdrawableBalance)}" required`))}
+            ${field('Ngân hàng nhận', input('bankName', 'Techcombank', 'required maxlength="80"'))}
+            ${field('Số tài khoản nhận', input('bankAccountNo', '', 'required minlength="6" maxlength="30" placeholder="Ví dụ: 1903..."'))}
+            ${field('Tên chủ tài khoản', input('bankAccountHolder', me.name.toUpperCase(), 'required minlength="2" maxlength="100"'))}
+          </div>
+          ${error}
+          <div class="form-actions"><button type="submit" class="button button-primary" ${w.withdrawableBalance <= 0 ? 'disabled' : ''}>Gửi yêu cầu rút tiền</button></div>
+        </form>
+        <section class="request-history"><h3>Lịch sử yêu cầu rút tiền</h3>${withdrawalsHtml}</section>
+        <section class="request-history"><h3>Lịch sử biến động ví</h3>${txs}</section>
+      `, { wide: true });
+    } catch (problem) {
+      if (revision === reqId) show('wallet', 'Ví & Rút tiền', note(problem.message, 'warn'));
+    }
   }
 
   async function detail(id) {
     const request = show('detail', 'Hồ sơ gia sư', '<p class="loading" role="status">Đang tải hồ sơ…</p>');
     try {
-      const t = await api(`/listings/${encodeURIComponent(id)}`);
+      const [t, reviewData] = await Promise.all([
+        api(`/listings/${encodeURIComponent(id)}`),
+        api(`/reviews/tutor/${encodeURIComponent(id)}`).catch(() => ({ reviews: [], rating: null, reviewCount: 0 })),
+      ]);
       if (revision !== request) return;
       const saved = context.getFavorites().has(t.id);
-      const canChat = !context.getAccount() || context.getAccount().role === 'user';
+      const canChat = !t.resignPending && (!context.getAccount() || context.getAccount().role === 'user');
+      const reviewsList = reviewData.reviews?.length
+        ? reviewData.reviews.map(r => `<article class="history-item"><div><strong>${escape(r.reviewerName)}</strong><span class="rating">${icon('star')} ${r.rating}.0</span></div><small>${escape(r.classTitle)} · ${formatDate(r.createdAt)}</small>${r.comment ? `<p>${escape(r.comment)}</p>` : ''}</article>`).join('')
+        : '<p class="loading">Chưa có đánh giá từ khóa học hoàn thành.</p>';
+
       show('detail', 'Hồ sơ gia sư', `<div class="dialog-profile">${avatar(t.name, t.portrait)}<div><h3>${escape(t.name)} <span class="verified" role="img" aria-label="Hồ sơ đã duyệt">${icon('badge')}</span></h3><p>${escape(t.title)}</p><p>${icon('pin')} ${escape(t.district)}, ${escape(t.city)}</p></div></div>
+        ${t.resignPending ? note('Gia sư đã ngừng hoạt động. Hồ sơ chỉ hiển thị để tra cứu và không nhận tin nhắn/học viên mới.', 'warn') : ''}
         <div class="tags">${t.subjects.map(name => `<span class="tag">${escape(name)}</span>`).join('')}<span class="tag mode">${modes[t.mode]}</span></div>
-        <div class="profile-stats"><div><span>Học phí</span><strong class="price">${money(t.rate)} / giờ</strong></div><div><span>Đang dạy</span><strong>${t.students} học viên</strong></div><div><span>Kinh nghiệm</span><strong>${t.experience} năm</strong></div></div>
+        <div class="profile-stats"><div><span>Học phí</span><strong class="price">${money(t.rate)} / giờ</strong></div><div><span>Đang dạy</span><strong>${t.students} học viên</strong></div><div><span>Kinh nghiệm</span><strong>${t.experience} năm</strong></div><div><span>Đánh giá</span><strong>${t.rating == null ? 'Mới' : `${t.rating.toFixed(1)} (${t.reviewCount})`}</strong></div></div>
         <div class="detail-copy"><h3>Giới thiệu</h3><p>${escape(t.bio)}</p><h3>Trình độ / bằng cấp</h3><p>${escape(t.qualification)}</p></div>
+        <section class="request-history"><h3>Đánh giá từ học viên</h3>${reviewsList}</section>
         <div class="form-actions split"><button type="button" class="button button-quiet" data-action="favorite" data-id="${escape(t.id)}" data-detail-favorite aria-pressed="${saved}">${icon('heart')}${saved ? 'Đã lưu' : 'Lưu hồ sơ'}</button>${canChat ? button('Nhắn tin cho gia sư', 'chat-start', { style: 'button-primary', id, icon: 'messages' }) : ''}</div>`);
-    } catch (problem) { if (revision === request) show('detail', 'Hồ sơ gia sư', note(problem.message, 'warn') + button('Thử tải lại hồ sơ', 'detail-retry', { id })); }
+    } catch (problem) {
+      if (revision === request) show('detail', 'Hồ sơ gia sư', note(problem.message, 'warn') + button('Thử tải lại hồ sơ', 'detail-retry', { id }));
+    }
   }
 
   function saved() {
@@ -124,8 +241,7 @@ export function createDialogs(context) {
         ? emptyState('warning', 'Không thể tải môn học', loadError, '<button class="text-button" type="button" data-action="refresh">Thử lại</button>')
         : '<p class="loading" role="status">Đang tải môn học…</p>');
     }
-    const subjects = config.subjects;
-    show('subjects', 'Tất cả môn học', `<div class="tags subject-dialog">${subjects.map(name => button(escape(name), 'choose-subject', { id: name })).join('')}</div>`);
+    show('subjects', 'Tất cả môn học', `<div class="tags subject-dialog">${config.subjects.map(name => button(escape(name), 'choose-subject', { id: name })).join('')}</div>`);
   }
 
   function area(required = false, message = '') {
@@ -156,22 +272,76 @@ export function createDialogs(context) {
     return `<section class="request-history"><h3>Lịch sử yêu cầu</h3>${me.requests.map(record => `<article class="history-item"><div><strong>${requestKinds[record.kind]}</strong><span class="status ${record.status}">${statusLabel[record.status]}</span></div><small>${formatDate(record.createdAt)}</small>${record.fields.length ? `<ul>${record.fields.map(key => `<li>${escape(labels[key])}</li>`).join('')}</ul>` : ''}${record.note ? `<p>${escape(record.note)}</p>` : ''}</article>`).join('')}</section>`;
   }
 
-  function work() {
+  async function work() {
     const me = context.getAccount();
     if (!me) return auth(false, work);
     if (me.role === 'admin') return reviews();
+
     const pending = me.requests.find(record => record.status === 'pending');
     const wait = me.blockedUntil > Date.now();
     const title = me.role === 'user' ? 'Trở thành gia sư' : 'Quản lý gia sư';
     let content = '';
     if (pending) {
-      const explanation = { apply: 'Hồ sơ sẽ hiển thị sau khi được duyệt.', location: 'Bản đồ vẫn dùng vị trí đã duyệt.', resign: 'Tin đăng vẫn hiển thị. Các cuộc trò chuyện hiện chỉ đọc.' };
+      const explanation = { apply: 'Hồ sơ sẽ hiển thị sau khi được duyệt.', location: 'Bản đồ vẫn dùng vị trí đã duyệt.', resign: 'Hồ sơ hiện gắn nhãn Đã ngừng hoạt động và các cuộc trò chuyện tạm khóa gửi/nhận tin nhắn mới.' };
       content += note(`${requestKinds[pending.kind]} đang chờ Admin duyệt. ${explanation[pending.kind]}`);
     }
     if (wait) content += note(`Bạn có thể nộp lại hồ sơ từ ${formatDate(me.blockedUntil)}. Xem các mục cần bổ sung trong lịch sử.`, 'warn');
-    if (me.role === 'user' && !pending && !wait) content += `<p class="loading">Gửi thông tin giảng dạy, bằng cấp và ghim vị trí để Admin xét duyệt hồ sơ.</p><div class="form-actions">${button('Điền hồ sơ gia sư', 'request', { id: 'apply', style: 'button-primary', icon: 'cap' })}</div>`;
-    if (me.role === 'tutor') content += `<div class="work-listing"><h3>${escape(me.listing?.title)}</h3><p>${icon('pin')} ${escape(me.listing?.district)}, ${escape(me.listing?.city)}</p><div class="form-actions">${pending?.kind !== 'resign' ? button('Sửa tin đăng', 'request', { id: 'edit' }) : ''}${!pending && !wait ? button('Đổi vị trí', 'request', { id: 'location', icon: 'pin' }) : ''}${!pending ? button('Ngừng làm gia sư', 'request', { id: 'resign', style: 'button-danger' }) : ''}</div></div>`;
-    show('work', title, `${content}${history(me)}`);
+    if (me.role === 'user' && !pending && !wait) {
+      content += `<p class="loading">Gửi thông tin giảng dạy, bằng cấp và ghim vị trí để Admin xét duyệt hồ sơ.</p><div class="form-actions">${button('Điền hồ sơ gia sư', 'request', { id: 'apply', style: 'button-primary', icon: 'cap' })}</div>`;
+    }
+
+    if (me.role === 'tutor') {
+      let walletHtml = '';
+      try {
+        const w = await api('/payments/wallet');
+        const txs = w.transactions?.length
+          ? w.transactions.slice(0, 6).map(tx => `<article class="history-item"><div><strong>${escape(walletTxLabels[tx.type] || tx.type)}</strong><span>${tx.amount >= 0 ? '+' : ''}${money(tx.amount)}</span></div><small>${formatDate(tx.createdAt)}</small>${tx.note ? `<p>${escape(tx.note)}</p>` : ''}</article>`).join('')
+          : '<p class="loading">Chưa có biến động ví.</p>';
+        walletHtml = `<section class="request-history"><h3>${icon('wallet')} Ví gia sư &amp; Escrow</h3>
+          <div class="wallet-summary"><div><span>Số dư khả dụng</span><strong>${money(w.availableBalance)}</strong></div><div><span>Đang tạm giữ (Escrow)</span><strong>${money(w.escrowBalance)}</strong></div><div><span>Chờ duyệt rút</span><strong>${money(w.pendingWithdrawalBalance)}</strong></div></div>
+          <div class="form-actions">${button('Quản lý ví & Rút tiền', 'my-wallet', { style: 'button-primary', icon: 'wallet' })}</div>
+          ${txs}</section>`;
+      } catch { /* ignore */ }
+
+      content += `<div class="work-listing"><h3>${escape(me.listing?.title)}</h3><p>${icon('pin')} ${escape(me.listing?.district)}, ${escape(me.listing?.city)} · ${me.listing?.students ?? 0} học viên đang học</p><div class="form-actions">${pending?.kind !== 'resign' ? button('Sửa tin đăng', 'request', { id: 'edit' }) : ''}${!pending && !wait ? button('Đổi vị trí', 'request', { id: 'location', icon: 'pin' }) : ''}${button('Lớp học của tôi', 'my-classes', { icon: 'credit-card' })}${!pending ? button('Ngừng làm gia sư', 'request', { id: 'resign', style: 'button-danger' }) : ''}</div></div>${walletHtml}`;
+    }
+
+    show('work', title, `${content}${history(me)}`, { wide: me.role === 'tutor' });
+  }
+
+  async function myClasses() {
+    const me = context.getAccount();
+    if (!me) return auth(false, myClasses);
+    const reqId = show('my-classes', 'Lớp học & Thanh toán', '<p class="loading">Đang tải danh sách lớp học…</p>', { wide: true });
+    try {
+      const classes = await api('/classes');
+      if (revision !== reqId) return;
+      const isLearner = me.role === 'user';
+      const body = classes.length
+        ? `<div class="review-list">${classes.map(c => {
+            let btns = '';
+            if (c.status === 'pending' && isLearner) {
+              btns = `<button type="button" class="button button-primary" data-dialog="cls-confirm-pay" data-value="${escape(c.id)}">Xác nhận &amp; Thanh toán</button>`;
+            } else if (c.status === 'awaiting_payment' && isLearner) {
+              btns = `<button type="button" class="button button-primary" data-dialog="cls-pay" data-value="${escape(c.id)}">Chuyển khoản &amp; OCR</button>`;
+            } else if (c.status === 'active') {
+              const myDone = isLearner ? c.learnerCompleted : c.tutorCompleted;
+              if (!myDone) btns = `<button type="button" class="button button-primary" data-dialog="cls-complete" data-value="${escape(c.id)}">Xác nhận hoàn thành</button>`;
+            }
+            return `<article class="review-item">
+              <div>
+                <h3>${escape(c.title)} · ${money(c.totalAmount)}</h3>
+                <p>${escape(c.subject)} · ${c.totalSessions} buổi · Đối tác: ${escape(isLearner ? c.tutorName : c.learnerName)}</p>
+                <p>Trạng thái lớp: <strong>${escape(classStatuses[c.status] || c.status)}</strong>${c.paymentStatus ? ` · Thanh toán: <strong>${escape(paymentStatuses[c.paymentStatus] || c.paymentStatus)}</strong>` : ''}</p>
+              </div>
+              <div class="form-actions">${button('Mở chat', 'open-conv', { id: c.conversationId })}${btns}</div>
+            </article>`;
+          }).join('')}</div>`
+        : emptyState('cap', 'Chưa có lớp học nào', 'Trao đổi trong khung chat với gia sư/học viên để tạo và xác nhận lớp học.');
+      show('my-classes', 'Lớp học & Thanh toán', body, { wide: true });
+    } catch (problem) {
+      if (revision === reqId) show('my-classes', 'Lớp học & Thanh toán', note(problem.message, 'warn'));
+    }
   }
 
   function listingFields(value = {}) {
@@ -191,7 +361,7 @@ export function createDialogs(context) {
     const me = context.getAccount();
     if (!me) return auth(false, work);
     if (type === 'resign') {
-      show('request', 'Ngừng làm gia sư', `<form class="form" data-form="request" data-kind="resign">${note('Trong thời gian chờ duyệt, tin đăng vẫn hiển thị và tin nhắn chỉ đọc. Sau khi được duyệt, tin đăng và cuộc trò chuyện sẽ được ẩn, lịch sử vẫn được lưu.', 'warn')}${field('Lý do (không bắt buộc)', '<textarea name="reason" maxlength="500" rows="3"></textarea>')}${error}<div class="form-actions split">${button('Quay lại', 'work')}<button type="submit" class="button button-danger">Gửi yêu cầu ngừng dạy</button></div></form>`);
+      show('request', 'Ngừng làm gia sư', `<form class="form" data-form="request" data-kind="resign">${note('Yêu cầu bắt buộc: bạn phải hoàn tất toàn bộ khóa học đang nhận và rút hết toàn bộ số dư ví về 0đ trước khi xin ngừng làm gia sư. Khi chờ duyệt, tin nhắn tạm khóa và hồ sơ gắn nhãn Đã ngừng hoạt động.', 'warn')}${field('Lý do (không bắt buộc)', '<textarea name="reason" maxlength="500" rows="3"></textarea>')}${error}<div class="form-actions split">${button('Quay lại', 'work')}<button type="submit" class="button button-danger">Gửi yêu cầu ngừng dạy</button></div></form>`);
       return;
     }
     const title = type === 'edit' ? 'Sửa tin đăng' : requestKinds[type];
@@ -232,15 +402,69 @@ export function createDialogs(context) {
 
   async function reviews(quiet = false) {
     if (context.getAccount()?.role !== 'admin') return;
-    const request = quiet ? revision : show('reviews', 'Duyệt yêu cầu', '<p class="loading" role="status">Đang tải yêu cầu…</p>', { wide: true });
+    const request = quiet ? revision : show('reviews', 'Quản trị hệ thống EduV', '<p class="loading" role="status">Đang tải dữ liệu quản trị…</p>', { wide: true });
     try {
-      const records = await api('/reviews');
+      const [records, payData, withdrawals] = await Promise.all([
+        api('/admin/requests'),
+        api('/admin/payments'),
+        api('/admin/withdrawals'),
+      ]);
       if (revision !== request) return;
       reviewRecords = records;
-      const pending = records.filter(record => record.status === 'pending').length;
-      const empty = emptyState('shield', 'Chưa có yêu cầu', 'Hồ sơ gia sư, thay đổi vị trí và yêu cầu ngừng dạy sẽ xuất hiện ở đây.');
-      show('reviews', 'Duyệt yêu cầu', records.length ? `<div class="review-list">${records.map(record => `<article class="review-item"><div><h3>${escape(record.name)}</h3><p>${requestKinds[record.kind]} · ${formatDate(record.createdAt)}</p></div><span class="status ${record.status}">${statusLabel[record.status]}</span>${button(record.status === 'pending' ? 'Xem và duyệt' : 'Xem chi tiết', 'review-detail', { id: record.id })}</article>`).join('')}</div>` : empty, { wide: true, description: `${pending} yêu cầu đang chờ duyệt` });
-    } catch (problem) { if (request === revision) show('reviews', 'Duyệt yêu cầu', note(problem.message, 'warn') + button('Thử tải lại yêu cầu', 'reviews')); }
+      const pendingReq = records.filter(record => record.status === 'pending').length;
+      const pendingWd = withdrawals.filter(w => w.status === 'pending').length;
+
+      const tabsHtml = `<div class="admin-tabs">
+        <button type="button" class="filter ${adminTab === 'requests' ? 'selected' : ''}" data-dialog="admin-tab" data-value="requests">Yêu cầu kiểm duyệt (${pendingReq})</button>
+        <button type="button" class="filter ${adminTab === 'payments' ? 'selected' : ''}" data-dialog="admin-tab" data-value="payments">Thanh toán &amp; Escrow (${payData.summary.heldEscrowCount})</button>
+        <button type="button" class="filter ${adminTab === 'withdrawals' ? 'selected' : ''}" data-dialog="admin-tab" data-value="withdrawals">Yêu cầu rút tiền (${pendingWd})</button>
+      </div>`;
+
+      let tabBody = '';
+      if (adminTab === 'requests') {
+        const empty = emptyState('shield', 'Chưa có yêu cầu', 'Hồ sơ gia sư, thay đổi vị trí và yêu cầu ngừng dạy sẽ xuất hiện ở đây.');
+        tabBody = records.length
+          ? `<div class="review-list">${records.map(record => `<article class="review-item"><div><h3>${escape(record.name)}</h3><p>${requestKinds[record.kind]} · ${formatDate(record.createdAt)}</p></div><span class="status ${record.status}">${statusLabel[record.status]}</span>${button(record.status === 'pending' ? 'Xem và duyệt' : 'Xem chi tiết', 'review-detail', { id: record.id })}</article>`).join('')}</div>`
+          : empty;
+      } else if (adminTab === 'payments') {
+        const s = payData.summary;
+        const summaryHtml = `<div class="profile-stats">
+          <div><span>Đang giữ Escrow</span><strong>${money(s.heldEscrowAmount)}</strong></div>
+          <div><span>Đã tất toán gia sư</span><strong>${money(s.releasedAmount)}</strong></div>
+          <div><span>Đã hoàn tiền</span><strong>${money(s.refundedAmount)}</strong></div>
+          <div><span>Phí sàn (7.2%)</span><strong>${money(s.platformFeeTotal)}</strong></div>
+        </div>`;
+        const rowsHtml = payData.payments.length
+          ? `<div class="review-list">${payData.payments.map(p => `<article class="review-item">
+              <div>
+                <h3>${escape(p.orderCode)} · ${money(p.amount)}</h3>
+                <p>${escape(p.classTitle)} · HV: ${escape(p.payerName)} → GS: ${escape(p.tutorName)}</p>
+                <p>Phí (7.2%): ${money(p.platformFee)} · Thực nhận GS: ${money(p.tutorNetAmount)} · ${formatDate(p.createdAt)}</p>
+                ${p.disputeReason ? `<p class="notice warn">${icon('warning')} Tranh chấp/Hủy: ${escape(p.disputeReason)}</p>` : ''}
+              </div>
+              <span class="status ${p.status === 'released' ? 'approved' : p.status === 'refunded' || p.status === 'failed' ? 'rejected' : 'pending'}">${escape(paymentStatuses[p.status] || p.status)}</span>
+              ${p.status === 'held_in_escrow' ? `<div class="form-actions"><button type="button" class="button button-primary" data-dialog="admin-resolve-pay" data-value="${escape(p.id)}:release">Giải ngân</button><button type="button" class="button button-danger" data-dialog="admin-resolve-pay" data-value="${escape(p.id)}:refund">Hoàn tiền</button></div>` : ''}
+            </article>`).join('')}</div>`
+          : emptyState('credit-card', 'Chưa có giao dịch thanh toán', 'Các giao dịch Techcombank OCR & Escrow sẽ hiển thị tại đây.');
+        tabBody = summaryHtml + rowsHtml;
+      } else {
+        tabBody = withdrawals.length
+          ? `<div class="review-list">${withdrawals.map(w => `<article class="review-item">
+              <div>
+                <h3>${escape(w.accountName)} · ${money(w.amount)}</h3>
+                <p>${escape(w.bankName)} · STK: <strong>${escape(w.bankAccountNo)}</strong> · ${escape(w.bankAccountHolder)}</p>
+                <p>${escape(w.accountEmail)} · ${formatDate(w.createdAt)}</p>
+              </div>
+              <span class="status ${w.status}">${statusLabel[w.status] || w.status}</span>
+              ${w.status === 'pending' ? `<div class="form-actions"><button type="button" class="button button-primary" data-dialog="admin-review-wd" data-value="${escape(w.id)}:approved">Duyệt chuyển</button><button type="button" class="button button-danger" data-dialog="admin-review-wd" data-value="${escape(w.id)}:rejected">Từ chối</button></div>` : ''}
+            </article>`).join('')}</div>`
+          : emptyState('wallet', 'Chưa có yêu cầu rút tiền', 'Các yêu cầu rút tiền từ ví gia sư/học viên sẽ hiển thị tại đây.');
+      }
+
+      show('reviews', 'Quản trị hệ thống EduV', `${tabsHtml}${tabBody}`, { wide: true, description: `${pendingReq} yêu cầu duyệt · ${payData.summary.totalCount} giao dịch · ${pendingWd} yêu cầu rút tiền` });
+    } catch (problem) {
+      if (request === revision) show('reviews', 'Quản trị hệ thống EduV', note(problem.message, 'warn') + button('Thử tải lại', 'reviews'));
+    }
   }
 
   function reviewDetail(id) {
@@ -256,81 +480,6 @@ export function createDialogs(context) {
       ${allowed.length ? `<fieldset class="check-list"><legend>Đánh dấu mục cần bổ sung nếu từ chối</legend><div>${allowed.map(key => `<label><input type="checkbox" name="fields" value="${key}"> ${escape(labels[key])}</label>`).join('')}</div></fieldset>` : ''}
       ${field('Ghi chú phản hồi', '<textarea name="note" rows="2" maxlength="600" placeholder="Giải thích phần cần bổ sung hoặc chỉnh sửa"></textarea>')}${error}<div class="form-actions split">${button('Quay lại', 'reviews')}<div class="form-actions"><button type="submit" name="decision" value="rejected" class="button button-danger">Từ chối</button><button type="submit" name="decision" value="approved" class="button button-primary">Phê duyệt</button></div></div></form>` : `<div class="form-actions split">${button('Quay lại', 'reviews')}<span class="status ${record.status}">${statusLabel[record.status]}</span></div>${record.fields.length ? `<p class="loading">Mục cần bổ sung · ${record.fields.map(key => escape(labels[key])).join(', ')}</p>` : ''}${record.note ? note(record.note) : ''}`;
     show('review-detail', requestKinds[record.kind], `${details}${form}`, { wide: true, description: `${record.name} · ${record.email}` });
-  }
-
-  async function startChat(id) {
-    if (!context.getAccount()) return auth(false, () => startChat(id));
-    try {
-      const { id: chatId } = await api('/conversations', { tutorId: id });
-      inbox(chatId);
-    } catch (problem) { context.toast(problem.message); }
-  }
-
-  function inbox(id = '') {
-    if (!context.getAccount()) return auth(false, inbox);
-    activeChat = id;
-    noticeChat = '';
-    inboxSession = show('inbox', 'Tin nhắn', '<div class="chat-layout"><div class="chat-list" role="group" aria-label="Cuộc trò chuyện"></div><div class="chat-main"><p class="loading" role="status">Đang tải tin nhắn…</p></div></div>', { wide: true });
-    refreshInbox();
-  }
-
-  function chatPanel(chat) {
-    const me = context.getAccount();
-    const readonly = chat.mode === 'readonly';
-    const confirmed = chat.learner ? chat.learnerConfirmed : chat.tutorConfirmed;
-    const state = chat.learnerConfirmed && chat.tutorConfirmed ? 'Đã xác nhận hai chiều' : confirmed ? 'Đang chờ xác nhận từ người còn lại' : 'Xác nhận khi hai bên đã thống nhất lịch học.';
-    const messages = chat.messages.length ? chat.messages.map(message => `<div class="bubble-line ${me.id === message.senderId ? 'mine' : ''}"><div class="bubble"><p>${escape(message.body)}</p><time datetime="${new Date(message.sentAt).toISOString()}">${formatDate(message.sentAt)}</time></div></div>`).join('') : '<p class="loading">Chưa có tin nhắn. Mở đầu bằng một lời chào.</p>';
-    return `<div class="chat-peer">${avatar(chat.peerName, chat.portrait)}<h3>${escape(chat.peerName)}</h3>${readonly ? '<span class="status pending">Chỉ đọc</span>' : ''}</div>
-      <div class="chat-confirm"><p>${escape(state)}</p>${!readonly && !confirmed ? button(chat.learner ? 'Xác nhận học' : 'Xác nhận dạy', 'confirm-class', { id: chat.id, icon: 'check' }) : ''}</div>
-      <div class="chat-messages" aria-live="polite">${messages}</div>
-      ${readonly ? note('Gia sư đang chờ duyệt ngừng dạy. Cuộc trò chuyện chỉ đọc.', 'warn') : `<form class="chat-form" data-form="message" data-id="${escape(chat.id)}"><input name="body" aria-label="Tin nhắn" placeholder="Nhập tin nhắn…" maxlength="2000" required><button class="button button-primary" type="submit" aria-label="Gửi tin nhắn">${icon('send')}</button>${error}</form>`}`;
-  }
-
-  async function refreshInbox() {
-    const sequence = ++inboxSequence;
-    const currentRevision = inboxSession;
-    try {
-      const result = await api('/conversations');
-      if (kind !== 'inbox' || currentRevision !== revision || sequence !== inboxSequence) return;
-      const { conversations, unavailable } = result;
-      if (activeChat && !conversations.some(chat => chat.id === activeChat)) {
-        if (unavailable.some(item => item.id === activeChat)) noticeChat = activeChat;
-        activeChat = '';
-      }
-      if (!activeChat && !noticeChat) activeChat = conversations[0]?.id ?? '';
-      const sidebar = dialog.querySelector('.chat-list');
-      const selectedControl = sidebar.contains(document.activeElement) && controlSelector(document.activeElement);
-      sidebar.innerHTML = `${conversations.map(chat => `<button type="button" aria-current="${chat.id === activeChat}" class="chat-row ${chat.id === activeChat ? 'current' : ''}" data-dialog="chat-open" data-value="${escape(chat.id)}">${avatar(chat.peerName, chat.portrait)}<span><strong>${escape(chat.peerName)}</strong><small>${chat.mode === 'readonly' ? 'Chỉ đọc' : 'Cuộc trò chuyện'}</small></span></button>`).join('')}${unavailable.map(item => `<button class="chat-tombstone" type="button" data-dialog="chat-unavailable" data-value="${escape(item.id)}">${icon('warning')}${escape(item.message)}</button>`).join('') || (!conversations.length ? '<p class="loading">Chưa có cuộc trò chuyện</p>' : '')}`;
-      if (selectedControl) (sidebar.querySelector(selectedControl) ?? dialog.querySelector('#dialog-title')).focus({ preventScroll: true });
-      const panel = dialog.querySelector('.chat-main');
-      if (!activeChat) {
-        panel.innerHTML = noticeChat ? emptyState('warning', 'Gia sư không tồn tại', 'Cuộc trò chuyện đã được ẩn.') : emptyState('messages', 'Hộp thư EduV', 'Mở hồ sơ gia sư để bắt đầu trò chuyện.');
-        return;
-      }
-      const chat = await api(`/conversations/${encodeURIComponent(activeChat)}`);
-      if (kind !== 'inbox' || currentRevision !== revision || sequence !== inboxSequence) return;
-      const existingInput = panel.querySelector(`form[data-id="${chat.id}"] input`);
-      const composer = existingInput?.form;
-      const focused = existingInput && document.activeElement === existingInput;
-      const selection = focused ? [existingInput.selectionStart, existingInput.selectionEnd] : null;
-      const previousScroll = panel.querySelector('.chat-messages');
-      const keepScroll = previousScroll && existingInput && previousScroll.scrollHeight - previousScroll.scrollTop - previousScroll.clientHeight > 40;
-      panel.innerHTML = chatPanel(chat);
-      const newComposer = panel.querySelector('.chat-form');
-      if (composer && newComposer) newComposer.replaceWith(composer);
-      const thread = panel.querySelector('.chat-messages');
-      thread.scrollTop = keepScroll ? previousScroll.scrollTop : thread.scrollHeight;
-      const nextInput = panel.querySelector('.chat-form input');
-      if (focused && nextInput) { nextInput.focus(); nextInput.setSelectionRange(...selection); }
-    } catch (problem) {
-      if (kind !== 'inbox' || currentRevision !== revision || sequence !== inboxSequence) return;
-      if (problem.status === 404) {
-        noticeChat = activeChat;
-        activeChat = '';
-        return refreshInbox();
-      }
-      dialog.querySelector('.chat-main').innerHTML = note(problem.message, 'warn') + button('Thử tải lại tin nhắn', 'inbox-retry');
-    }
   }
 
   dialog.addEventListener('close', () => {
@@ -351,7 +500,7 @@ export function createDialogs(context) {
     const clicked = event.target.closest('[data-dialog]');
     if (!clicked) return;
     const { dialog: action, value } = clicked.dataset;
-    const pending = ['logout', 'chat-start', 'confirm-class'].includes(action);
+    const pending = ['logout', 'chat-start', 'demo', 'cls-confirm-pay', 'cls-pay', 'cls-complete', 'admin-resolve-pay', 'admin-review-wd'].includes(action);
     if (pending) {
       clicked.disabled = true;
       clicked.setAttribute('aria-busy', 'true');
@@ -359,24 +508,35 @@ export function createDialogs(context) {
     try {
       if (action === 'close') close();
       if (action === 'detail-retry') detail(value);
-      if (action === 'inbox-retry') inbox(activeChat);
       if (action === 'auth-switch') auth(value === 'register');
       if (action === 'demo') {
-        const form = dialog.querySelector('form');
-        form.elements.email.value = `${value}@eduv.test`;
-        form.elements.password.value = 'EduvDemo2026!';
-        form.requestSubmit(form.querySelector('[type="submit"]'));
+        const me = await api('/auth/demo', { role: value });
+        setToken(me.token);
+        const next = authNext;
+        authNext = null;
+        context.onAccount(me);
+        context.toast(`Đã đăng nhập nhanh (${roles[me.role]}).`);
+        close();
+        if (next) await next();
       }
       if (action === 'logout') {
-        await api('/logout', {});
+        await api('/auth/logout', {}).catch(() => {});
+        clearToken();
         context.onAccount(null);
         close();
         context.toast('Đã đăng xuất.');
       }
       if (action === 'work') work();
+      if (action === 'my-classes') myClasses();
+      if (action === 'my-wallet') myWallet();
       if (action === 'request') requestForm(value);
       if (action === 'reviews') reviews();
+      if (action === 'admin-tab') { adminTab = value; reviews(); }
       if (action === 'review-detail') reviewDetail(value);
+      if (action === 'fill-demo-ocr' && currentBankPayment?.demoReceiptText) {
+        const ta = dialog.querySelector('form[data-form="verify-ocr"] textarea[name="ocrText"]');
+        if (ta) ta.value = currentBankPayment.demoReceiptText;
+      }
       if (action === 'gps') context.locate();
       if (action === 'nationwide' && context.getAccount()?.role === 'admin') { context.showNationwide(); close(); }
       if (action === 'choose-subject') { close(); context.setSubject(value); }
@@ -384,12 +544,37 @@ export function createDialogs(context) {
         const place = areaMatches.find(item => item.id === Number(value));
         if (place) { context.setArea(place); close(); }
       }
-      if (action === 'chat-start') await startChat(value);
-      if (action === 'chat-open') { activeChat = value; noticeChat = ''; refreshInbox(); }
-      if (action === 'chat-unavailable') { noticeChat = value; activeChat = ''; refreshInbox(); }
-      if (action === 'confirm-class') {
-        await api(`/conversations/${encodeURIComponent(value)}/confirm`, {});
-        await refreshInbox();
+      if (action === 'chat-start') {
+        close();
+        await context.startChat(value);
+      }
+      if (action === 'open-conv') {
+        close();
+        await context.openInbox(value);
+      }
+      if (action === 'cls-confirm-pay') {
+        await api(`/classes/${encodeURIComponent(value)}/confirm`, {});
+        await context.launchPayment(value);
+      }
+      if (action === 'cls-pay') {
+        await context.launchPayment(value);
+      }
+      if (action === 'cls-complete') {
+        const res = await api(`/classes/${encodeURIComponent(value)}/complete`, {});
+        context.toast(res.status === 'completed' ? 'Đã tất toán học phí!' : 'Đã ghi nhận xác nhận hoàn thành.');
+        await myClasses();
+      }
+      if (action === 'admin-resolve-pay') {
+        const [payId, resolveAction] = value.split(':');
+        await api(`/admin/payments/${encodeURIComponent(payId)}/resolve`, { action: resolveAction });
+        context.toast(resolveAction === 'release' ? 'Đã giải ngân cho gia sư.' : 'Đã hoàn tiền vào ví học viên.');
+        await reviews(true);
+      }
+      if (action === 'admin-review-wd') {
+        const [wdId, decision] = value.split(':');
+        await api(`/admin/withdrawals/${encodeURIComponent(wdId)}/review`, { decision });
+        context.toast(decision === 'approved' ? 'Đã duyệt chuyển khoản rút tiền.' : 'Đã từ chối và hoàn số dư về ví.');
+        await reviews(true);
       }
     } catch (problem) { context.toast(problem.message); }
     finally {
@@ -409,7 +594,8 @@ export function createDialogs(context) {
     const data = Object.fromEntries(values);
     doing(form, event.submitter, async () => {
       if (action === 'login' || action === 'register') {
-        const me = await api(`/${action}`, data);
+        const me = await api(`/auth/${action}`, data);
+        setToken(me.token);
         const next = authNext;
         authNext = null;
         context.onAccount(me);
@@ -428,36 +614,58 @@ export function createDialogs(context) {
         context.toast(type === 'edit' ? 'Đã lưu tin đăng.' : 'Đã gửi yêu cầu cho Admin.');
       }
       if (action === 'review') {
-        await api(`/reviews/${encodeURIComponent(form.dataset.id)}`, { note: data.note, decision: event.submitter.value, fields: values.getAll('fields') });
+        await api(`/admin/requests/${encodeURIComponent(form.dataset.id)}/review`, {
+          note: data.note,
+          decision: event.submitter.value,
+          fields: values.getAll('fields'),
+        });
         await reviews();
         context.toast('Đã lưu kết quả duyệt.');
       }
-      if (action === 'message') {
-        await api(`/conversations/${encodeURIComponent(form.dataset.id)}/messages`, { body: data.body });
-        const current = form.elements.body;
-        if (current.value === data.body) current.value = '';
-        await refreshInbox();
+      if (action === 'verify-ocr') {
+        const orderCode = form.dataset.orderCode;
+        const fd = new FormData();
+        const receiptFile = form.elements.receipt?.files?.[0];
+        if (receiptFile) fd.append('receipt', receiptFile);
+        fd.append('ocrText', data.ocrText || '');
+        if (!String(data.ocrText || '').trim()) fd.append('useDemoReceipt', 'false');
+        await api(`/payments/${encodeURIComponent(orderCode)}/verify-ocr`, fd, 'POST');
+        close();
+        context.toast('OCR đối chiếu thành công! Tiền đã vào Escrow và lớp học đã kích hoạt.');
+        context.onPaymentVerified?.();
+      }
+      if (action === 'withdraw') {
+        await api('/wallet/withdraw', {
+          amount: Number(data.amount),
+          bankName: data.bankName,
+          bankAccountNo: data.bankAccountNo,
+          bankAccountHolder: data.bankAccountHolder,
+        });
+        await context.refreshAccount();
+        await myWallet();
+        context.toast('Đã gửi yêu cầu rút tiền cho Quản trị viên.');
       }
     });
   });
 
   function refresh(target) {
     if (!dialog.open) return;
-    if (kind === 'inbox' && target === 'inbox') refreshInbox();
     if (kind === 'work' && target === 'account') work();
     if (kind === 'account' && target === 'account') account();
-    if (kind === 'reviews' && target === 'reviews') reviews(true);
+    if (kind === 'wallet' && (target === 'wallet' || target === 'account')) myWallet();
+    if (kind === 'reviews' && (target === 'reviews' || target === 'payments' || target === 'withdrawals')) reviews(true);
+    if (kind === 'my-classes' && (target === 'classes' || target === 'payments')) myClasses();
     if (kind === 'saved' && target === 'saved') saved();
     if (kind === 'subjects' && target === 'config') subjects();
     if (kind === 'detail' && target === 'saved') {
       const trigger = dialog.querySelector('[data-detail-favorite]');
       if (trigger) {
-        const saved = context.getFavorites().has(trigger.dataset.id);
-        trigger.innerHTML = `${icon('heart')}${saved ? 'Đã lưu' : 'Lưu hồ sơ'}`;
-        trigger.setAttribute('aria-pressed', saved);
+        const isSaved = context.getFavorites().has(trigger.dataset.id);
+        trigger.innerHTML = `${icon('heart')}${isSaved ? 'Đã lưu' : 'Lưu hồ sơ'}`;
+        trigger.setAttribute('aria-pressed', isSaved);
       }
     }
   }
 
-  return { current: () => kind, close, account, detail, saved, subjects, area, work, inbox, refresh };
+  return { current: () => kind, close, auth, account, bankPayment, myWallet, detail, saved, subjects, area, work, myClasses, refresh };
 }
