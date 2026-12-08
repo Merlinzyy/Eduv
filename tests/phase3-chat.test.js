@@ -8,7 +8,7 @@ import { initChatSocket } from '../server/socket/chatSocket.js';
 
 async function startChatTestServer() {
   const srv = await createAppServer({
-    env: { databaseUrl: '', virtualPgDir: '', demo: true, port: 0, host: '127.0.0.1' },
+    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1' },
     attachExtraRoutes: async (app, ctx) => {
       ctx.storageService = createStorageService(ctx);
       initChatSocket(ctx);

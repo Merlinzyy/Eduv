@@ -4,7 +4,7 @@ import { createAppServer } from '../server/server.js';
 
 async function startTestServer() {
   const srv = await createAppServer({
-    env: { databaseUrl: '', virtualPgDir: '', demo: true, port: 0, host: '127.0.0.1' },
+    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1' },
   });
   await new Promise(resolveListen => srv.httpServer.listen(0, '127.0.0.1', resolveListen));
   const { port } = srv.httpServer.address();

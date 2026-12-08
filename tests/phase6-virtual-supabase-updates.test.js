@@ -7,7 +7,7 @@ import { projectRoot } from '../server/config/env.js';
 
 async function startServer() {
   const srv = await startEduvServer({
-    env: { databaseUrl: '', virtualPgDir: '', demo: true, port: 0, host: '127.0.0.1', paymentDemoMode: true },
+    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1', paymentDemoMode: true },
   });
   await new Promise(r => srv.httpServer.listen(0, '127.0.0.1', r));
   return { srv, baseUrl: `http://127.0.0.1:${srv.httpServer.address().port}` };

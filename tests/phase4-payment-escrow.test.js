@@ -10,7 +10,7 @@ import { initChatSocket } from '../server/socket/chatSocket.js';
 
 async function startPaymentTestServer() {
   const srv = await createAppServer({
-    env: { databaseUrl: '', virtualPgDir: '', demo: true, port: 0, host: '127.0.0.1', paymentDemoMode: true },
+    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1', paymentDemoMode: true },
     attachExtraRoutes: async (app, ctx) => {
       ctx.storageService = createStorageService(ctx);
       ctx.paymentService = createPaymentService(ctx);
