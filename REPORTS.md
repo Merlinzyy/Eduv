@@ -596,7 +596,15 @@ Những mục dưới đây phụ thuộc vào tài khoản bên ngoài hoặc c
     - `npm run check`: **PASS** (24 tệp JS hợp lệ cú pháp).
     - `npm test`: **PASS 5/5** (`phase1-2-auth-db.test.js` ~4045ms, `phase3-chat.test.js` ~3683ms, `phase4-payment-escrow.test.js` ~4111ms, `phase5-reviews-e2e.test.js` ~3921ms, `phase6-virtual-supabase-updates.test.js` ~4255ms).
     - Smoke test HTTP trực tiếp: `/`, `/socket.io/socket.io.js`, `/auth.js`, `/chat.js`, `/api/config`, `/api/listings` trả `200`; `/uploads/test.png` trả `404` (đã loại bỏ static public uploads).
-- **Công việc còn dang dở:** Gắn chuỗi kết nối Supabase thật khi người dùng hoàn tất khởi tạo project Supabase.
+- **Công việc còn dang dở:** Không còn hạng mục dang dở cho phần Supabase local/cloud; sẵn sàng cấu hình deploy lên Render bằng các biến môi trường trong `.env`.
+- **Cập nhật bổ sung Phiên #02 (2026-12-08 21:49 – 22:05 · Kết nối Supabase thật & kiểm thử trước khi push branch `hưng`)**:
+  - **Kết nối Supabase Cloud PostgreSQL 17.12**: Đã cấu hình `.env` cục bộ (nằm trong `.gitignore`, tuyệt đối không push lên GitHub), mã hóa `%40` cho mật khẩu DB và khởi tạo đầy đủ 14 bảng + trigger + dữ liệu mẫu (`55 accounts`, `6 listings`, `7 tutor_wallets`, `47 teaching_confirmations`).
+  - **Kết nối Supabase Private Storage (`chat-images`, `public: false`)**: Đã cấu hình `SUPABASE_URL` gốc (`https://syzooknqarobrvhnieah.supabase.co`) và `SUPABASE_SERVICE_ROLE_KEY`; kiểm chứng upload trực tiếp (`provider: supabase_private`), truy cập qua **Signed URL** trả **`200 OK`**, truy cập URL công khai không chữ ký bị chặn **`400`**.
+  - **Kiểm tra trước khi push (`git pull origin HEAD` → `npm run check` → `npm test`)**:
+    - Phát hiện khi `.env` chứa key Supabase thật, `phase3` và `phase6` chưa ghi đè `supabaseUrl`/`supabaseServiceKey` nên ghi nhầm 11 tệp test vào bucket thật `chat-images`.
+    - Đã dọn sạch toàn bộ 11 tệp test khỏi bucket thật, bổ sung cô lập `supabaseUrl: '', supabaseServiceKey: ''` trong cả 5 tệp `tests/*.test.js`.
+    - Chạy lại `npm run check` (**PASS**) và `npm test` (**PASS 5/5**, 0 fail, 0 skipped).
+    - Push thành công lên branch **`hưng`** (`commit 0602408`).
 - **Các file đã tạo:**
   - [server/config/virtualSupabaseStorage.js](file:///d:/DACS2/server/config/virtualSupabaseStorage.js)
   - [tests/phase6-virtual-supabase-updates.test.js](file:///d:/DACS2/tests/phase6-virtual-supabase-updates.test.js)
@@ -609,9 +617,9 @@ Những mục dưới đây phụ thuộc vào tài khoản bên ngoài hoặc c
   - [tests/phase1-2-auth-db.test.js](file:///d:/DACS2/tests/phase1-2-auth-db.test.js), [tests/phase3-chat.test.js](file:///d:/DACS2/tests/phase3-chat.test.js), [tests/phase4-payment-escrow.test.js](file:///d:/DACS2/tests/phase4-payment-escrow.test.js), [tests/phase5-reviews-e2e.test.js](file:///d:/DACS2/tests/phase5-reviews-e2e.test.js)
 - **Các file đã xóa:**
   - `database/schema.sqlite.sql`, `public/payment-sandbox.html`, thư mục `data/`
-- **Lỗi phát hiện được:** Không còn lỗi; mọi xung đột SQLite/PostgreSQL (`GREATEST` thay `MAX`) và giới hạn multipart upload đã được xử lý triệt để và pass toàn bộ test.
-- **Rủi ro còn tồn tại:** Chế độ Virtual Supabase chỉ dùng trước khi có `DATABASE_URL` & `SUPABASE_URL` chính thức; khi deploy lên Render cần nạp đủ biến môi trường Supabase để lưu dữ liệu bền vững.
-- **Công việc đề xuất cho phiên tiếp theo:** Khi người dùng điền `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, tiến hành chạy smoke test kết nối trực tiếp tới Supabase Cloud thật và cấu hình deploy lên Render.
+- **Lỗi phát hiện được:** Đã xử lý triệt để xung đột SQLite/PostgreSQL (`GREATEST` thay `MAX`), giới hạn multipart upload, và lỗi thiếu cô lập `supabaseUrl`/`supabaseServiceKey` trong 5 tệp test khi `.env` thật tồn tại; toàn bộ 5/5 bộ test đều PASS.
+- **Rủi ro còn tồn tại:** Mật khẩu DB và `SUPABASE_SERVICE_ROLE_KEY` đã trao đổi qua phiên chat — khuyến nghị xoay vòng (rotate) mật khẩu/key sau khi hoàn tất bảo vệ đồ án nếu cần tăng cường bảo mật.
+- **Công việc đề xuất cho phiên tiếp theo:** Cấu hình deploy Web Service lên Render (Region Singapore, copy biến môi trường từ `.env` và đặt `HOST=0.0.0.0`) và chạy kiểm thử end-to-end trên URL công khai của Render.
 
 ---
 
@@ -661,7 +669,7 @@ Những mục dưới đây phụ thuộc vào tài khoản bên ngoài hoặc c
 
 **Ghi chú bàn giao:**
 
-> Phiên #02 đã hoàn thành toàn bộ chỉnh sửa theo phản hồi của Human trong Bản ghi #1, chạy pass 100% cả 5 bộ test tự động trên Virtual Supabase PostgreSQL + Virtual Supabase Private Storage, và giữ nguyên toàn bộ nội dung phía trên dòng 278 của `REPORTS.md`. Sẵn sàng kết nối Supabase thật ngay khi Human điền URL & Key.
+> Phiên #02 đã hoàn thành toàn bộ chỉnh sửa theo phản hồi của Human trong Bản ghi #1, kết nối & kiểm chứng thành công cả **Supabase Cloud PostgreSQL 17.12** lẫn **Supabase Private Storage (`chat-images`)**, chạy `git pull` + `npm run check` + `npm test` PASS 5/5 và push sạch lên branch **`hưng`** (`commit 0602408`, không đẩy `.env`). Toàn bộ nội dung phía trên dòng 278 và mục 7 (`HUMAN APPROVAL — MAIN BRANCH GATE`) được giữ nguyên.
 
 ---
 
