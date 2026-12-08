@@ -14,6 +14,17 @@ npm start
 
 Mở `http://127.0.0.1:3000`.
 
+### Deploy trên Render
+
+Tạo **Web Service** với các thiết lập:
+
+- **Root Directory**: để trống vì `package.json` nằm ở gốc repository.
+- **Build Command**: `npm ci`.
+- **Start Command**: `npm start`.
+- **Environment**: đặt `HOST=0.0.0.0`; dùng biến `PORT` do Render cấp, không cần đặt thủ công.
+
+Server đọc `process.env.PORT` và lắng nghe trên `0.0.0.0` theo [yêu cầu port binding của Render](https://render.com/docs/web-services#port-binding). Khi không có `PORT`, server dùng port `3000` để chạy local. Các biến database, JWT và Supabase được cấu hình trong **Environment** theo `.env.example`.
+
 ### Kiểm tra cú pháp & Chạy kiểm thử tự động
 
 ```powershell

@@ -10,7 +10,7 @@ dotenv.config({ path: resolve(projectRoot, 'server', '.env'), quiet: true });
 
 export function getEnvConfig() {
   const port = Number(process.env.PORT ?? 3000);
-  const host = process.env.HOST ?? '127.0.0.1';
+  const host = process.env.HOST || '0.0.0.0';
   const databaseUrl = (process.env.DATABASE_URL ?? '').trim();
   const virtualPgDir = (process.env.VIRTUAL_PG_DIR ?? '').trim();
   const dbSsl = process.env.DB_SSL !== 'false';
