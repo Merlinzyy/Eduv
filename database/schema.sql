@@ -1,4 +1,4 @@
--- EduV / YoTutor PostgreSQL Schema (Supabase Cloud & Virtual Supabase PGlite Ready)
+-- EduV / YoTutor PostgreSQL Schema (Supabase Cloud PostgreSQL Only)
 
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,

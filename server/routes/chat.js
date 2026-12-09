@@ -148,19 +148,6 @@ export function createChatRouter({ db, env, auth, presence, storageService, emit
     };
   }
 
-  // GET /api/storage/signed — Serve private Virtual Supabase Storage object only when Signed URL signature is valid & unexpired
-  router.get('/storage/signed', (req, res, next) => {
-    try {
-      const obj = storageService.resolveVirtualSignedObject(req.query);
-      res.setHeader('Content-Type', obj.contentType);
-      res.setHeader('Content-Length', obj.buffer.length);
-      res.setHeader('Cache-Control', 'private, no-store');
-      res.send(obj.buffer);
-    } catch (err) {
-      next(err);
-    }
-  });
-
   // GET /api/conversations — Inbox list for both Learner & Tutor
   router.get('/conversations', auth.requireAuth, async (req, res, next) => {
     try {

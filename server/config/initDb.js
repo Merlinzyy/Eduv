@@ -34,6 +34,7 @@ export async function verifyPasswordAsync(password, hash) {
 }
 
 export async function initDatabase(db, options = {}) {
+  if (db.ensureSchema) await db.ensureSchema();
   const ddl = readFileSync(resolve(projectRoot, 'database', 'schema.sql'), 'utf8');
   await db.exec(ddl);
 

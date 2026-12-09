@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startEduvServer } from '../server.mjs';
+import { makeTestEnv, cleanupTestEnv } from './helpers/supabaseTestEnv.js';
 
 async function startFullTestServer() {
-  const srv = await startEduvServer({
-    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1', paymentDemoMode: true },
-  });
+  const testEnv = makeTestEnv('p5', { paymentDemoMode: true });
+  const srv = await startEduvServer({ env: testEnv });
   await new Promise(resolveListen => srv.httpServer.listen(0, '127.0.0.1', resolveListen));
   const { port } = srv.httpServer.address();
-  return { srv, baseUrl: `http://127.0.0.1:${port}` };
+  return { srv, testEnv, baseUrl: `http://127.0.0.1:${port}` };
 }
 
 async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
@@ -24,10 +24,11 @@ async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
   return { status: res.status, data };
 }
 
-test('Phase 5: Full End-to-End Flow on Virtual Supabase PostgreSQL (Apply -> Approve -> Chat -> Class -> Techcombank OCR -> Complete -> Review & PL/pgSQL Trigger)', async t => {
-  const { srv, baseUrl } = await startFullTestServer();
+test('Phase 5: Full End-to-End Flow on Supabase PostgreSQL (Apply -> Approve -> Chat -> Class -> Techcombank OCR -> Complete -> Review & PL/pgSQL Trigger)', async t => {
+  const { srv, testEnv, baseUrl } = await startFullTestServer();
   t.after(async () => {
     await srv.close();
+    await cleanupTestEnv(testEnv, srv.ctx.supabase);
   });
 
   const learnerReg = await reqJson(baseUrl, '/api/auth/register', {

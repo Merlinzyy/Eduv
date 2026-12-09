@@ -7,10 +7,12 @@ import { createChatRouter } from '../server/routes/chat.js';
 import { createClassesRouter } from '../server/routes/classes.js';
 import { createPaymentsRouter } from '../server/routes/payments.js';
 import { initChatSocket } from '../server/socket/chatSocket.js';
+import { makeTestEnv, cleanupTestEnv } from './helpers/supabaseTestEnv.js';
 
 async function startPaymentTestServer() {
+  const testEnv = makeTestEnv('p4', { paymentDemoMode: true });
   const srv = await createAppServer({
-    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1', paymentDemoMode: true },
+    env: testEnv,
     attachExtraRoutes: async (app, ctx) => {
       ctx.storageService = createStorageService(ctx);
       ctx.paymentService = createPaymentService(ctx);
@@ -22,7 +24,7 @@ async function startPaymentTestServer() {
   });
   await new Promise(resolveListen => srv.httpServer.listen(0, '127.0.0.1', resolveListen));
   const { port } = srv.httpServer.address();
-  return { srv, baseUrl: `http://127.0.0.1:${port}` };
+  return { srv, testEnv, baseUrl: `http://127.0.0.1:${port}` };
 }
 
 async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
@@ -39,9 +41,10 @@ async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
 }
 
 test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow -> Admin-Only Active Cancel -> Dual Completion & Withdrawal -> Resign Guardrail', async t => {
-  const { srv, baseUrl } = await startPaymentTestServer();
+  const { srv, testEnv, baseUrl } = await startPaymentTestServer();
   t.after(async () => {
     await srv.close();
+    await cleanupTestEnv(testEnv, srv.ctx.supabase);
   });
 
   const learnerLogin = await reqJson(baseUrl, '/api/auth/demo', { method: 'POST', body: { role: 'user' } });

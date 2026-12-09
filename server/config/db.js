@@ -1,94 +1,35 @@
-import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
-import { getEnvConfig, projectRoot } from './env.js';
+import { getEnvConfig } from './env.js';
 
 const { Pool } = pg;
+const SCHEMA_NAME_RE = /^[a-z_][a-z0-9_]{0,62}$/;
 
-function createVirtualPgAdapter(virtualPgDir = '') {
-  let pgClientPromise = null;
-  let txQueue = Promise.resolve();
-
-  function getClient() {
-    if (!pgClientPromise) {
-      if (virtualPgDir) {
-        const resolved = resolve(projectRoot, virtualPgDir);
-        mkdirSync(resolved, { recursive: true });
-        pgClientPromise = PGlite.create(resolved);
-      } else {
-        pgClientPromise = PGlite.create();
-      }
-    }
-    return pgClientPromise;
+function validateSchemaName(schema) {
+  if (!schema) return '';
+  if (!SCHEMA_NAME_RE.test(schema)) {
+    throw new Error(`Tên schema PostgreSQL không hợp lệ: "${schema}"`);
   }
-
-  const wrapRunner = runner => ({
-    dialect: 'postgres',
-    isVirtualSupabase: true,
-    async query(sql, params = []) {
-      const client = await runner();
-      const res = await client.query(sql, params);
-      return { rows: res.rows, rowCount: res.affectedRows ?? res.rows.length };
-    },
-    async get(sql, params = []) {
-      const client = await runner();
-      const res = await client.query(sql, params);
-      return res.rows[0] ?? null;
-    },
-    async all(sql, params = []) {
-      const client = await runner();
-      const res = await client.query(sql, params);
-      return res.rows;
-    },
-    async run(sql, params = []) {
-      const client = await runner();
-      const res = await client.query(sql, params);
-      return { rowCount: res.affectedRows ?? 0 };
-    },
-    async exec(sql) {
-      const client = await runner();
-      await client.exec(sql);
-    },
-  });
-
-  const base = wrapRunner(getClient);
-  return {
-    ...base,
-    async withTransaction(fn) {
-      const runTx = async () => {
-        const client = await getClient();
-        return client.transaction(async pgliteTx => {
-          const tx = wrapRunner(async () => pgliteTx);
-          return fn(tx);
-        });
-      };
-      const next = txQueue.then(runTx, runTx);
-      txQueue = next.catch(() => {});
-      return next;
-    },
-    async close() {
-      if (pgClientPromise) {
-        const client = await pgClientPromise;
-        await client.close();
-        pgClientPromise = null;
-      }
-    },
-  };
+  return schema;
 }
 
-function createPgPoolAdapter(databaseUrl, useSsl) {
-  const pool = new Pool({
+function createPgPoolAdapter(databaseUrl, useSsl, { schema = '', poolMax = 15 } = {}) {
+  const validSchema = validateSchemaName(schema);
+  const poolConfig = {
     connectionString: databaseUrl,
     ssl: useSsl ? { rejectUnauthorized: false } : false,
-    max: 15,
+    max: poolMax || 15,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-  });
+  };
+  if (validSchema) {
+    poolConfig.options = `-c search_path=${validSchema}`;
+  }
+  const pool = new Pool(poolConfig);
 
   const wrapClient = client => ({
     dialect: 'postgres',
-    isVirtualSupabase: false,
+    provider: 'supabase',
+    schema: validSchema || 'public',
     async query(sql, params = []) {
       const res = await client.query(sql, params);
       return { rows: res.rows, rowCount: res.rowCount ?? res.rows.length };
@@ -113,6 +54,10 @@ function createPgPoolAdapter(databaseUrl, useSsl) {
   const base = wrapClient(pool);
   return {
     ...base,
+    async ensureSchema() {
+      if (!validSchema) return;
+      await pool.query(`CREATE SCHEMA IF NOT EXISTS "${validSchema}"`);
+    },
     async withTransaction(fn) {
       const client = await pool.connect();
       try {
@@ -136,8 +81,11 @@ function createPgPoolAdapter(databaseUrl, useSsl) {
 
 export function createDb(overrides = {}) {
   const env = { ...getEnvConfig(), ...overrides };
-  if (env.databaseUrl) {
-    return createPgPoolAdapter(env.databaseUrl, env.dbSsl);
+  if (!env.databaseUrl) {
+    throw new Error('DATABASE_URL chưa được cấu hình. Supabase PostgreSQL là database duy nhất của EduV – không có fallback cục bộ.');
   }
-  return createVirtualPgAdapter(env.virtualPgDir);
+  return createPgPoolAdapter(env.databaseUrl, env.dbSsl, {
+    schema: env.dbSchema,
+    poolMax: env.dbPoolMax,
+  });
 }

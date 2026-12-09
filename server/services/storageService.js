@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
-import { createVirtualSupabaseStorage } from '../config/virtualSupabaseStorage.js';
 import { fail } from '../utils/helpers.js';
 
 export const MAX_CHAT_FILES_PER_SEND = 10;
@@ -118,45 +117,31 @@ export function validateChatBatch(files) {
 }
 
 export function createStorageService({ env, supabase }) {
+  if (!supabase) {
+    throw new Error('Thiếu SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY – Supabase Storage là kho lưu trữ duy nhất.');
+  }
   const bucket = env.supabaseBucket || 'chat-images';
-  const virtualStorage = supabase
-    ? null
-    : createVirtualSupabaseStorage({
-        bucket,
-        signedUrlSecret: env.signedUrlSecret,
-        ttlSeconds: env.signedUrlTtlSeconds,
-      });
+  const rawPrefix = String(env.storagePrefix || '').replace(/^\/+|\/+$/g, '');
+  const prefix = rawPrefix ? `${rawPrefix}/` : '';
 
   async function uploadPrivateObject(objectPath, buffer, contentType) {
-    if (supabase) {
-      const { error } = await supabase.storage
-        .from(bucket)
-        .upload(objectPath, buffer, { contentType, upsert: false });
-      if (error) {
-        throw new Error(`Supabase Storage upload failed: ${error.message}`);
-      }
-      return { objectPath, provider: 'supabase_private' };
+    const { error } = await supabase.storage
+      .from(bucket)
+      .upload(objectPath, buffer, { contentType, upsert: false });
+    if (error) {
+      throw new Error(`Supabase Storage upload failed: ${error.message}`);
     }
-    virtualStorage.putObject(objectPath, buffer, contentType);
-    return { objectPath, provider: 'virtual_supabase_private' };
+    return { objectPath, provider: 'supabase_private' };
   }
 
-  async function getSignedUrl(objectPath, convId, userId = '') {
+  async function getSignedUrl(objectPath) {
     if (!objectPath) return null;
-    if (supabase) {
-      const ttl = Math.max(60, Number(env.signedUrlTtlSeconds || 300));
-      const { data, error } = await supabase.storage.from(bucket).createSignedUrl(objectPath, ttl);
-      if (error) {
-        throw new Error(`Supabase createSignedUrl failed: ${error.message}`);
-      }
-      return data.signedUrl;
+    const ttl = Math.max(60, Number(env.signedUrlTtlSeconds || 300));
+    const { data, error } = await supabase.storage.from(bucket).createSignedUrl(objectPath, ttl);
+    if (error) {
+      throw new Error(`Supabase createSignedUrl failed: ${error.message}`);
     }
-    return virtualStorage.createSignedUrl({
-      objectPath,
-      convId,
-      userId,
-      expiresIn: env.signedUrlTtlSeconds,
-    });
+    return data.signedUrl;
   }
 
   async function saveChatAttachments(conversationId, files) {
@@ -164,7 +149,7 @@ export function createStorageService({ env, supabase }) {
     const saved = [];
     for (const { file, validated } of validatedItems) {
       const filename = `${randomUUID()}${validated.ext}`;
-      const objectPath = `${conversationId}/${filename}`;
+      const objectPath = `${prefix}${conversationId}/${filename}`;
       const uploaded = await uploadPrivateObject(objectPath, file.buffer, validated.mime);
       saved.push({
         messageType: validated.kind,
@@ -187,7 +172,7 @@ export function createStorageService({ env, supabase }) {
       fail(400, 'Biên lai chuyển khoản phải là tệp ảnh (JPEG, PNG, WebP, GIF).');
     }
     const filename = `${randomUUID()}${validated.ext}`;
-    const objectPath = `receipts/${orderCode}/${filename}`;
+    const objectPath = `${prefix}receipts/${orderCode}/${filename}`;
     const uploaded = await uploadPrivateObject(objectPath, file.buffer, validated.mime);
     return {
       objectPath: uploaded.objectPath,
@@ -197,28 +182,11 @@ export function createStorageService({ env, supabase }) {
     };
   }
 
-  function resolveVirtualSignedObject(query) {
-    if (!virtualStorage) {
-      fail(404, 'Đường dẫn lưu trữ ảo không khả dụng khi dùng Supabase Cloud.');
-    }
-    const check = virtualStorage.verifySignedUrlParams(query);
-    if (!check.valid) {
-      const msg = check.reason === 'EXPIRED_URL'
-        ? 'Liên kết tệp đã hết hạn (Signed URL expired).'
-        : 'Bạn không có quyền truy cập tệp này hoặc chữ ký không hợp lệ.';
-      fail(403, msg);
-    }
-    const obj = virtualStorage.getObject(check.objectPath);
-    if (!obj) fail(404, 'Không tìm thấy tệp trong bộ nhớ lưu trữ.');
-    return obj;
-  }
-
   return {
     validateChatAttachment,
     validateChatBatch,
     saveChatAttachments,
     saveReceiptImage,
     getSignedUrl,
-    resolveVirtualSignedObject,
   };
 }
