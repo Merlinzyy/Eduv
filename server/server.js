@@ -79,6 +79,10 @@ export async function createAppServer(options = {}) {
   app.use('/api', createTutorsRouter(ctx));
   app.use('/api', createAdminRouter(ctx));
 
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, db: db.dialect, virtual: Boolean(db.isVirtualSupabase) });
+  });
+
   if (options.attachExtraRoutes) {
     await options.attachExtraRoutes(app, ctx);
   }

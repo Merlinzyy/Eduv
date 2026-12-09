@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: eduv-marketplace
+    runtime: node
+    region: singapore
+    plan: free
+    branch: hưng
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: DB_SSL
+        value: "true"
+      - key: SUPABASE_CHAT_BUCKET
+        value: chat-images
+      - key: SIGNED_URL_TTL_SECONDS
+        value: "300"
+      - key: PLATFORM_FEE_RATE
+        value: "0.072"
+      - key: PAYMENT_DEMO_MODE
+        value: "true"
+      - key: BANK_NAME
+        value: Techcombank
+      - key: BANK_BIN
+        value: "970407"
+      - key: BANK_ACCOUNT_NO
+        value: "19038888666688"
+      - key: BANK_ACCOUNT_HOLDER
+        value: CONG TY CO PHAN GIAO DUC EDUV
+      - key: EDUV_DEMO
+        value: "1"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SIGNED_URL_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
