@@ -4,11 +4,16 @@ import { startEduvServer } from '../server.mjs';
 import { processAttendanceNotifications } from '../server/services/attendanceService.js';
 import { completeAttendance } from './attendance-fixtures.mjs';
 import { initDatabase } from '../server/config/initDb.js';
+import { makeTestEnv, cleanupTestEnv } from './helpers/supabaseTestEnv.js';
 
 test('Attendance, cancellation evidence and partial settlement preserve consent, history and money', async t => {
-  const srv = await startEduvServer({ env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, paymentDemoMode: true } });
+  const testEnv = makeTestEnv('attendance', { paymentDemoMode: true });
+  const srv = await startEduvServer({ env: testEnv });
   await new Promise(resolve => srv.httpServer.listen(0, '127.0.0.1', resolve));
-  t.after(() => srv.close());
+  t.after(async () => {
+    await srv.close();
+    await cleanupTestEnv(testEnv, srv.ctx.supabase);
+  });
   const base = `http://127.0.0.1:${srv.httpServer.address().port}`;
   const call = async (path, token, body, expected = 200) => {
     const response = await fetch(`${base}/api${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -135,7 +140,7 @@ test('Attendance, cancellation evidence and partial settlement preserve consent,
     assert.equal(data.evidence[0].body, ownMessage.body);
     const privateEvidence = data.evidence.find(e => e.name === 'bang-chung.png');
     assert.ok(privateEvidence.url);
-    assert.equal((await fetch(`${base}${privateEvidence.url}`)).status, 200);
+    assert.equal((await fetch(new URL(privateEvidence.url, base))).status, 200);
     await call(`${root}/attendance`, outsider.token, undefined, 404);
   });
 

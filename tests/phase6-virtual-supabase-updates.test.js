@@ -5,13 +5,13 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startEduvServer } from '../server.mjs';
 import { projectRoot } from '../server/config/env.js';
+import { makeTestEnv, cleanupTestEnv } from './helpers/supabaseTestEnv.js';
 
 async function startServer() {
-  const srv = await startEduvServer({
-    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1', paymentDemoMode: true },
-  });
+  const testEnv = makeTestEnv('p6', { paymentDemoMode: true });
+  const srv = await startEduvServer({ env: testEnv });
   await new Promise(r => srv.httpServer.listen(0, '127.0.0.1', r));
-  return { srv, baseUrl: `http://127.0.0.1:${srv.httpServer.address().port}` };
+  return { srv, testEnv, baseUrl: `http://127.0.0.1:${srv.httpServer.address().port}` };
 }
 
 async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
@@ -27,15 +27,17 @@ async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
   return { status: res.status, data };
 }
 
-test('Phase 6: Virtual Supabase Private Signed URLs, Multi-File Upload (10 max, <10MB), Multi-Learner Classes, Techcombank OCR + Receipt Upload, and Resign Inactive Search', async t => {
-  const { srv, baseUrl } = await startServer();
+test('Phase 6: Supabase Private Signed URLs, Multi-File Upload (10 max, <10MB), Multi-Learner Classes, Techcombank OCR + Receipt Upload, and Resign Inactive Search', async t => {
+  const { srv, testEnv, baseUrl } = await startServer();
   t.after(async () => {
     await srv.close();
+    await cleanupTestEnv(testEnv, srv.ctx.supabase);
   });
 
-  // 0. Confirm no local SQLite file or local data/ folder is created
-  assert.equal(existsSync(resolve(projectRoot, 'data', 'eduv.sqlite')), false);
-  assert.equal(srv.db.isVirtualSupabase, true);
+  // 0. Confirm no local data/ folder is created and Supabase is active
+  assert.equal(existsSync(resolve(projectRoot, 'data')), false);
+  assert.equal(srv.db.provider, 'supabase');
+  assert.equal(srv.db.schema, testEnv.dbSchema);
 
   const learner1 = await reqJson(baseUrl, '/api/auth/register', {
     method: 'POST',
@@ -133,9 +135,10 @@ test('Phase 6: Virtual Supabase Private Signed URLs, Multi-File Upload (10 max, 
   });
   assert.equal(upMixRes.status, 400);
 
-  // 3. Private Signed URL access control
+  // 3. Private Signed URL access control (Supabase Storage)
   const firstMsg = up10Data.messages[0];
-  const participantImg = await fetch(`${baseUrl}${firstMsg.attachmentUrl}`);
+  assert.ok(firstMsg.attachmentUrl.startsWith(`${testEnv.supabaseUrl.replace(/\/$/, '')}/storage/v1/object/sign/`));
+  const participantImg = await fetch(firstMsg.attachmentUrl);
   assert.equal(participantImg.status, 200);
 
   // Non-participant trying to request signed URL for conv1 -> 404
@@ -144,14 +147,15 @@ test('Phase 6: Virtual Supabase Private Signed URLs, Multi-File Upload (10 max, 
   });
   assert.equal(outsiderSignReq.status, 404);
 
-  // Tampered signature or scope mismatch -> 403
-  const tamperedUrl = firstMsg.attachmentUrl.slice(0, -4) + '0000';
-  const tamperedRes = await fetch(`${baseUrl}${tamperedUrl}`);
-  assert.equal(tamperedRes.status, 403);
+  // Tampered token query param -> rejected (status !== 200); legacy virtual route /api/storage/signed -> 404
+  const parsedSigned = new URL(firstMsg.attachmentUrl);
+  const tok = parsedSigned.searchParams.get('token') || '';
+  parsedSigned.searchParams.set('token', `${tok.slice(0, -4)}0000`);
+  const tamperedRes = await fetch(parsedSigned.toString());
+  assert.notEqual(tamperedRes.status, 200);
 
-  const scopeMismatchUrl = firstMsg.attachmentUrl.replace(`convId=${conv1.data.id}`, `convId=${conv2.data.id}`);
-  const mismatchRes = await fetch(`${baseUrl}${scopeMismatchUrl}`);
-  assert.equal(mismatchRes.status, 403);
+  const legacyVirtualRes = await fetch(`${baseUrl}/api/storage/signed?path=test`);
+  assert.equal(legacyVirtualRes.status, 404);
 
   // 4. Techcombank OCR with multipart receipt image + OCR text
   await reqJson(baseUrl, `/api/classes/${cls1.data.id}/confirm`, { method: 'POST', token: learner1.data.token, body: { policyAccepted: true } });
@@ -180,16 +184,27 @@ test('Phase 6: Virtual Supabase Private Signed URLs, Multi-File Upload (10 max, 
   await reqJson(baseUrl, `/api/classes/${cls2.data.id}/cancel`, { method: 'POST', token: tutor.data.token, body: { reason: 'Dừng lớp B' } });
 
   const wInfo = await reqJson(baseUrl, '/api/payments/wallet', { token: tutor.data.token });
+  const bankAcc = await reqJson(baseUrl, '/api/bank-accounts', {
+    method: 'POST',
+    token: tutor.data.token,
+    body: { bankName: 'Techcombank', accountNo: '1903000111222', accountHolder: 'NGUYEN THAO LINH' },
+  });
+  assert.equal(bankAcc.status, 201);
+  assert.equal(bankAcc.data.verified, false);
+
   const wdRes = await reqJson(baseUrl, '/api/wallet/withdraw', {
     method: 'POST',
     token: tutor.data.token,
-    body: { amount: wInfo.data.availableBalance, bankName: 'Techcombank', bankAccountNo: '1903000111222', bankAccountHolder: 'NGUYEN THAO LINH' },
+    body: { amount: wInfo.data.availableBalance, bankAccountId: bankAcc.data.id },
   });
+  assert.equal(wdRes.status, 201);
   await reqJson(baseUrl, `/api/admin/withdrawals/${wdRes.data.id}/review`, {
     method: 'POST',
     token: admin.data.token,
     body: { decision: 'approved' },
   });
+  const banksNow = await reqJson(baseUrl, '/api/bank-accounts', { token: tutor.data.token });
+  assert.equal(banksNow.data.find(b => b.id === bankAcc.data.id)?.verified, true);
 
   const resignRes = await reqJson(baseUrl, '/api/requests', {
     method: 'POST',

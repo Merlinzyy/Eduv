@@ -12,8 +12,11 @@ export function getEnvConfig() {
   const port = Number(process.env.PORT ?? 3000);
   const host = process.env.HOST || '0.0.0.0';
   const databaseUrl = (process.env.DATABASE_URL ?? '').trim();
-  const virtualPgDir = (process.env.VIRTUAL_PG_DIR ?? '').trim();
+  const dbSchema = (process.env.DB_SCHEMA ?? '').trim();
+  const parsedPoolMax = Number(process.env.DB_POOL_MAX ?? 15);
+  const dbPoolMax = Number.isFinite(parsedPoolMax) && parsedPoolMax > 0 ? parsedPoolMax : 15;
   const dbSsl = process.env.DB_SSL !== 'false';
+  const storagePrefix = (process.env.STORAGE_PREFIX ?? '').trim();
 
   const jwtSecret = process.env.JWT_SECRET || 'eduv_dev_secret_key_change_in_production_2026';
   const jwtExpiresIn = process.env.JWT_EXPIRES_IN || '7d';
@@ -40,8 +43,10 @@ export function getEnvConfig() {
     port,
     host,
     databaseUrl,
-    virtualPgDir,
+    dbSchema,
+    dbPoolMax,
     dbSsl,
+    storagePrefix,
     jwtSecret,
     jwtExpiresIn,
     signedUrlSecret,

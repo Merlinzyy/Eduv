@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppServer } from '../server/server.js';
+import { makeTestEnv, cleanupTestEnv } from './helpers/supabaseTestEnv.js';
 
 async function startTestServer() {
-  const srv = await createAppServer({
-    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1' },
-  });
+  const testEnv = makeTestEnv('p1');
+  const srv = await createAppServer({ env: testEnv });
   await new Promise(resolveListen => srv.httpServer.listen(0, '127.0.0.1', resolveListen));
   const { port } = srv.httpServer.address();
-  return { srv, baseUrl: `http://127.0.0.1:${port}` };
+  return { srv, testEnv, baseUrl: `http://127.0.0.1:${port}` };
 }
 
 async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
@@ -24,15 +24,17 @@ async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
   return { status: res.status, data };
 }
 
-test('Phase 1 & 2: Virtual Supabase PostgreSQL, Async Bcrypt + JWT Per-Tab Auth, RBAC, and Tutor Application Workflow', async t => {
-  const { srv, baseUrl } = await startTestServer();
+test('Phase 1 & 2: Supabase PostgreSQL, Async Bcrypt + JWT Per-Tab Auth, RBAC, and Tutor Application Workflow', async t => {
+  const { srv, testEnv, baseUrl } = await startTestServer();
   t.after(async () => {
     await srv.close();
+    await cleanupTestEnv(testEnv, srv.ctx.supabase);
   });
 
-  // 1. Virtual Supabase PostgreSQL active + Demo seed loaded
+  // 1. Supabase PostgreSQL active + Demo seed loaded
   assert.equal(srv.db.dialect, 'postgres');
-  assert.equal(srv.db.isVirtualSupabase, true);
+  assert.equal(srv.db.provider, 'supabase');
+  assert.equal(srv.db.schema, testEnv.dbSchema);
   const listingsRes = await reqJson(baseUrl, '/api/listings');
   assert.equal(listingsRes.status, 200);
   assert.equal(listingsRes.data.length, 6, 'Should seed 6 demo tutor listings');

@@ -1,4 +1,4 @@
--- EduV / YoTutor PostgreSQL Schema (Supabase Cloud & Virtual Supabase PGlite Ready)
+-- EduV / YoTutor PostgreSQL Schema (Supabase Cloud PostgreSQL Only)
 
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
@@ -270,9 +270,23 @@ CREATE TABLE IF NOT EXISTS wallet_transactions (
 );
 CREATE INDEX IF NOT EXISTS wallet_tx_by_tutor ON wallet_transactions (tutor_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS bank_accounts (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  bank_name TEXT NOT NULL,
+  account_no TEXT NOT NULL,
+  account_holder TEXT NOT NULL,
+  verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+  verified_at BIGINT,
+  created_at BIGINT NOT NULL,
+  UNIQUE(account_id, account_no)
+);
+CREATE INDEX IF NOT EXISTS bank_accounts_by_account ON bank_accounts (account_id, created_at ASC);
+
 CREATE TABLE IF NOT EXISTS withdrawal_requests (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  bank_account_id TEXT,
   amount INTEGER NOT NULL CHECK (amount > 0),
   bank_name TEXT NOT NULL,
   bank_account_no TEXT NOT NULL,
@@ -283,6 +297,7 @@ CREATE TABLE IF NOT EXISTS withdrawal_requests (
   reviewed_by TEXT REFERENCES admins(account_id),
   reviewed_at BIGINT
 );
+ALTER TABLE withdrawal_requests ADD COLUMN IF NOT EXISTS bank_account_id TEXT;
 CREATE INDEX IF NOT EXISTS withdrawal_by_account ON withdrawal_requests (account_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS withdrawal_by_status ON withdrawal_requests (status, created_at DESC);
 

@@ -8,10 +8,12 @@ import { createChatRouter } from '../server/routes/chat.js';
 import { createClassesRouter } from '../server/routes/classes.js';
 import { createPaymentsRouter } from '../server/routes/payments.js';
 import { initChatSocket } from '../server/socket/chatSocket.js';
+import { makeTestEnv, cleanupTestEnv } from './helpers/supabaseTestEnv.js';
 
 async function startPaymentTestServer() {
+  const testEnv = makeTestEnv('p4', { paymentDemoMode: true });
   const srv = await createAppServer({
-    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1', paymentDemoMode: true },
+    env: testEnv,
     attachExtraRoutes: async (app, ctx) => {
       ctx.storageService = createStorageService(ctx);
       ctx.paymentService = createPaymentService(ctx);
@@ -23,7 +25,7 @@ async function startPaymentTestServer() {
   });
   await new Promise(resolveListen => srv.httpServer.listen(0, '127.0.0.1', resolveListen));
   const { port } = srv.httpServer.address();
-  return { srv, baseUrl: `http://127.0.0.1:${port}` };
+  return { srv, testEnv, baseUrl: `http://127.0.0.1:${port}` };
 }
 
 async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
@@ -40,9 +42,10 @@ async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
 }
 
 test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow -> Admin-Only Active Cancel -> Dual Completion & Withdrawal -> Resign Guardrail', async t => {
-  const { srv, baseUrl } = await startPaymentTestServer();
+  const { srv, testEnv, baseUrl } = await startPaymentTestServer();
   t.after(async () => {
     await srv.close();
+    await cleanupTestEnv(testEnv, srv.ctx.supabase);
   });
 
   const learnerLogin = await reqJson(baseUrl, '/api/auth/demo', { method: 'POST', body: { role: 'user' } });
@@ -150,18 +153,49 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
   });
   assert.equal(blockedResignBalance.status, 409);
 
-  // 7. Tutor withdraws full balance -> Admin approves -> Balance = 0 -> Resign allowed!
+  // 7. Tutor saves bank accounts (max 2, verified=false), withdraws with bankAccountId -> Admin approves (verified=true) -> Balance = 0 -> Resign allowed!
+  const missingBankWd = await reqJson(baseUrl, '/api/wallet/withdraw', {
+    method: 'POST',
+    token: tutorToken,
+    body: { amount: 1_670_400 },
+  });
+  assert.equal(missingBankWd.status, 400);
+
+  const bank1 = await reqJson(baseUrl, '/api/bank-accounts', {
+    method: 'POST',
+    token: tutorToken,
+    body: { bankName: 'Techcombank', accountNo: '19039999000011', accountHolder: 'NGUYEN THAO LINH' },
+  });
+  assert.equal(bank1.status, 201);
+  assert.equal(bank1.data.verified, false);
+
+  const bank2 = await reqJson(baseUrl, '/api/bank-accounts', {
+    method: 'POST',
+    token: tutorToken,
+    body: { bankName: 'Vietcombank', accountNo: '0071001234567', accountHolder: 'NGUYEN THAO LINH' },
+  });
+  assert.equal(bank2.status, 201);
+
+  const bank3 = await reqJson(baseUrl, '/api/bank-accounts', {
+    method: 'POST',
+    token: tutorToken,
+    body: { bankName: 'MBBank', accountNo: '0909123456', accountHolder: 'NGUYEN THAO LINH' },
+  });
+  assert.equal(bank3.status, 409);
+
   const wdReq = await reqJson(baseUrl, '/api/wallet/withdraw', {
     method: 'POST',
     token: tutorToken,
-    body: {
-      amount: 1_670_400,
-      bankName: 'Techcombank',
-      bankAccountNo: '19039999000011',
-      bankAccountHolder: 'NGUYEN THAO LINH',
-    },
+    body: { amount: 1_670_400, bankAccountId: bank1.data.id },
   });
   assert.equal(wdReq.status, 201);
+
+  // Cannot delete bank account while pending withdrawal references it
+  const delPendingBank = await reqJson(baseUrl, `/api/bank-accounts/${bank1.data.id}`, {
+    method: 'DELETE',
+    token: tutorToken,
+  });
+  assert.equal(delPendingBank.status, 409);
 
   // Still pending withdrawal -> resign blocked 409
   const blockedPendingWd = await reqJson(baseUrl, '/api/requests', {
@@ -177,6 +211,17 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
     body: { decision: 'approved', note: 'Đã chuyển khoản' },
   });
   assert.equal(approveWd.status, 200);
+
+  const banksAfterApprove = await reqJson(baseUrl, '/api/bank-accounts', { token: tutorToken });
+  const verifiedBank1 = banksAfterApprove.data.find(b => b.id === bank1.data.id);
+  assert.equal(verifiedBank1.verified, true);
+  assert.ok(verifiedBank1.verifiedAt);
+
+  const delBank2 = await reqJson(baseUrl, `/api/bank-accounts/${bank2.data.id}`, {
+    method: 'DELETE',
+    token: tutorToken,
+  });
+  assert.equal(delBank2.status, 200);
 
   const allowResign = await reqJson(baseUrl, '/api/requests', {
     method: 'POST',

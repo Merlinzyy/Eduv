@@ -123,9 +123,9 @@ export function createDialogs(context) {
 
   function bankPayment(paymentData) {
     currentBankPayment = paymentData;
-    const { payment, bankInfo, demoReceiptText } = paymentData;
+    const { payment, bankInfo } = paymentData;
     const feePct = ((bankInfo.platformFeeRate ?? 0.072) * 100).toFixed(1);
-    show('bank-payment', 'Thanh toán chuyển khoản Techcombank + OCR', `
+    show('bank-payment', 'Thanh toán chuyển khoản Techcombank (Demo)', `
       <div class="bank-transfer-box">
         <div class="bank-qr-col">
           <div class="qr-card" aria-label="Mã VietQR minh họa">
@@ -147,14 +147,15 @@ export function createDialogs(context) {
           <div class="full"><dt>Nội dung chuyển khoản (Bắt buộc)</dt><dd><strong>${escape(bankInfo.transferContent)}</strong></dd></div>
         </dl>
       </div>
+      <div class="notice">
+        <strong>${icon('sparkles')} Phương thức xác minh (Demo):</strong>
+        <span>Hệ thống sử dụng OCR đọc số tiền, nội dung chuyển khoản (mã đơn <code>${escape(bankInfo.transferContent)}</code>), tài khoản nhận ${escape(bankInfo.bankName)} và đối chiếu tự động với tài khoản ngân hàng được kết nối.</span>
+      </div>
       <p class="notice">${icon('shield')} Tiền được giữ an toàn (Escrow). Phí sàn ${feePct}% (${money(payment.platformFee)}), gia sư thực nhận ${money(payment.tutorNetAmount)} khi cả 2 xác nhận hoàn thành.</p>
       <form class="form" data-form="verify-ocr" data-order-code="${escape(payment.orderCode)}">
-        ${field('Tải ảnh biên lai chuyển khoản (tùy chọn)', '<input type="file" name="receipt" accept="image/jpeg,image/png,image/webp,image/gif">')}
-        ${field('Nội dung OCR quét từ biên lai Techcombank (hoặc bấm điền mẫu Demo)', `<textarea name="ocrText" rows="4" placeholder="Ví dụ: TECHCOMBANK - STK: ${escape(bankInfo.accountNo)} - So tien: ${money(bankInfo.amount)} - Noi dung: ${escape(bankInfo.transferContent)}"></textarea>`)}
         ${error}
-        <div class="form-actions split">
-          ${demoReceiptText ? button('Điền biên lai mẫu Techcombank (Demo)', 'fill-demo-ocr', { icon: 'sparkles' }) : '<span></span>'}
-          <button type="submit" class="button button-primary">${icon('check')} Xác minh OCR &amp; Hoàn tất</button>
+        <div class="form-actions">
+          <button type="submit" class="button button-primary">${icon('check')} Xác nhận đã chuyển khoản (Demo)</button>
         </div>
       </form>
     `, { wide: true, description: `Khóa học: ${bankInfo.classTitle || 'EduV'} · Mã đơn: ${payment.orderCode}` });
@@ -165,8 +166,41 @@ export function createDialogs(context) {
     if (!me) return auth(false, myWallet);
     const reqId = show('wallet', 'Ví & Rút tiền', '<p class="loading">Đang tải thông tin ví…</p>', { wide: true });
     try {
-      const w = await api('/payments/wallet');
+      const [w, bankList] = await Promise.all([
+        api('/payments/wallet'),
+        api('/bank-accounts').catch(() => []),
+      ]);
       if (revision !== reqId) return;
+      const bankAccounts = Array.isArray(bankList) && bankList.length ? bankList : (w.bankAccounts || []);
+      const bankAccountsHtml = bankAccounts.length
+        ? bankAccounts.map(acc => `
+            <article class="history-item">
+              <div>
+                <strong>${escape(acc.bankName)} · ${escape(acc.accountNo)}</strong>
+                <span class="status ${acc.verified ? 'approved' : 'pending'}">${acc.verified ? 'Đã xác minh' : 'Chưa xác minh'}</span>
+              </div>
+              <small>${escape(acc.accountHolder)}</small>
+              <div class="form-actions">${button('Xóa', 'delete-bank-account', { id: acc.id, style: 'button-danger' })}</div>
+            </article>
+          `).join('')
+        : '<p class="loading">Chưa có tài khoản ngân hàng nào được lưu.</p>';
+      const addBankFormHtml = bankAccounts.length < 2
+        ? `
+          <form class="form" data-form="add-bank-account">
+            <h3>Thêm tài khoản ngân hàng nhận tiền (${bankAccounts.length}/2)</h3>
+            <div class="form-grid">
+              ${field('Ngân hàng', input('bankName', 'Techcombank', 'required maxlength="80"'))}
+              ${field('Số tài khoản', input('accountNo', '', 'required minlength="6" maxlength="30" placeholder="Ví dụ: 1903..."'))}
+              ${field('Tên chủ tài khoản', input('accountHolder', me.name.toUpperCase(), 'required minlength="2" maxlength="100"'))}
+            </div>
+            ${error}
+            <div class="form-actions"><button type="submit" class="button">Lưu tài khoản ngân hàng</button></div>
+          </form>
+        `
+        : note('Bạn đã lưu tối đa 2 tài khoản ngân hàng trong hồ sơ.', '');
+      const bankSelectOptions = bankAccounts
+        .map(acc => `<option value="${escape(acc.id)}">${escape(acc.bankName)} · ${escape(acc.accountNo)} (${acc.verified ? 'Đã xác minh' : 'Chưa xác minh'})</option>`)
+        .join('');
       const txs = w.transactions?.length
         ? w.transactions.slice(0, 10).map(tx => `<article class="history-item"><div><strong>${escape(walletTxLabels[tx.type] || tx.type)}</strong><span>${tx.amount >= 0 ? '+' : ''}${money(tx.amount)}</span></div><small>${formatDate(tx.createdAt)}</small>${tx.note ? `<p>${escape(tx.note)}</p>` : ''}</article>`).join('')
         : '<p class="loading">Chưa có biến động ví.</p>';
@@ -181,16 +215,19 @@ export function createDialogs(context) {
           <div><span>Đang tạm giữ (Escrow)</span><strong>${money(w.escrowBalance)}</strong></div>
           <div><span>Chờ duyệt rút</span><strong>${money(w.pendingWithdrawalBalance)}</strong></div>
         </div>
+        <section class="request-history">
+          <h3>Tài khoản ngân hàng đã lưu (tối đa 2)</h3>
+          ${bankAccountsHtml}
+        </section>
+        ${addBankFormHtml}
         <form class="form" data-form="withdraw">
           <h3>Gửi yêu cầu rút tiền (Có thể rút: ${money(w.withdrawableBalance)})</h3>
           <div class="form-grid">
             ${field('Số tiền rút (đ)', input('amount', w.withdrawableBalance > 0 ? w.withdrawableBalance : '', `type="number" min="1000" max="${Math.max(1000, w.withdrawableBalance)}" required`))}
-            ${field('Ngân hàng nhận', input('bankName', 'Techcombank', 'required maxlength="80"'))}
-            ${field('Số tài khoản nhận', input('bankAccountNo', '', 'required minlength="6" maxlength="30" placeholder="Ví dụ: 1903..."'))}
-            ${field('Tên chủ tài khoản', input('bankAccountHolder', me.name.toUpperCase(), 'required minlength="2" maxlength="100"'))}
+            ${field('Chọn tài khoản ngân hàng nhận', `<select name="bankAccountId" required ${bankAccounts.length === 0 ? 'disabled' : ''}>${bankAccounts.length ? bankSelectOptions : '<option value="">Vui lòng thêm tài khoản ngân hàng trước</option>'}</select>`)}
           </div>
           ${error}
-          <div class="form-actions"><button type="submit" class="button button-primary" ${w.withdrawableBalance <= 0 ? 'disabled' : ''}>Gửi yêu cầu rút tiền</button></div>
+          <div class="form-actions"><button type="submit" class="button button-primary" ${w.withdrawableBalance <= 0 || bankAccounts.length === 0 ? 'disabled' : ''}>Gửi yêu cầu rút tiền</button></div>
         </form>
         <section class="request-history"><h3>Lịch sử yêu cầu rút tiền</h3>${withdrawalsHtml}</section>
         <section class="request-history"><h3>Lịch sử biến động ví</h3>${txs}</section>
@@ -540,14 +577,15 @@ export function createDialogs(context) {
       if (action === 'work') work();
       if (action === 'my-classes') myClasses();
       if (action === 'my-wallet') myWallet();
+      if (action === 'delete-bank-account') {
+        await api(`/bank-accounts/${encodeURIComponent(value)}`, undefined, 'DELETE');
+        await myWallet();
+        context.toast('Đã xóa tài khoản ngân hàng.');
+      }
       if (action === 'request') requestForm(value);
       if (action === 'reviews') reviews();
       if (action === 'admin-tab') { adminTab = value; reviews(); }
       if (action === 'review-detail') reviewDetail(value);
-      if (action === 'fill-demo-ocr' && currentBankPayment?.demoReceiptText) {
-        const ta = dialog.querySelector('form[data-form="verify-ocr"] textarea[name="ocrText"]');
-        if (ta) ta.value = currentBankPayment.demoReceiptText;
-      }
       if (action === 'gps') context.locate();
       if (action === 'nationwide' && context.getAccount()?.role === 'admin') { context.showNationwide(); close(); }
       if (action === 'choose-subject') { close(); context.setSubject(value); }
@@ -628,21 +666,27 @@ export function createDialogs(context) {
       if (action === 'verify-ocr') {
         const orderCode = form.dataset.orderCode;
         const fd = new FormData();
-        const receiptFile = form.elements.receipt?.files?.[0];
-        if (receiptFile) fd.append('receipt', receiptFile);
-        fd.append('ocrText', data.ocrText || '');
-        if (!String(data.ocrText || '').trim()) fd.append('useDemoReceipt', 'false');
+        const demoText = currentBankPayment?.demoReceiptText || '';
+        fd.append('ocrText', demoText);
+        if (!demoText.trim()) fd.append('useDemoReceipt', 'true');
         await api(`/payments/${encodeURIComponent(orderCode)}/verify-ocr`, fd, 'POST');
         close();
-        context.toast('OCR đối chiếu thành công! Tiền đã vào Escrow và lớp học đã kích hoạt.');
+        context.toast('Xác nhận thanh toán Demo thành công! Tiền đã vào Escrow và lớp học đã kích hoạt.');
         context.onPaymentVerified?.();
+      }
+      if (action === 'add-bank-account') {
+        await api('/bank-accounts', {
+          bankName: data.bankName,
+          accountNo: data.accountNo,
+          accountHolder: data.accountHolder,
+        });
+        await myWallet();
+        context.toast('Đã lưu tài khoản ngân hàng (Chưa xác minh).');
       }
       if (action === 'withdraw') {
         await api('/wallet/withdraw', {
           amount: Number(data.amount),
-          bankName: data.bankName,
-          bankAccountNo: data.bankAccountNo,
-          bankAccountHolder: data.bankAccountHolder,
+          bankAccountId: data.bankAccountId,
         });
         await context.refreshAccount();
         await myWallet();

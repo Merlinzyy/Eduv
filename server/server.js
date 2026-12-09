@@ -23,6 +23,9 @@ export async function createAppServer(options = {}) {
   });
 
   const supabase = options.supabase ?? createSupabaseClient(env);
+  if (!supabase) {
+    throw new Error('Thiếu SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY – Supabase Storage là kho lưu trữ duy nhất.');
+  }
 
   const app = express();
   const httpServer = createServer(app);
@@ -80,8 +83,13 @@ export async function createAppServer(options = {}) {
   app.use('/api', createTutorsRouter(ctx));
   app.use('/api', createAdminRouter(ctx));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, db: db.dialect, virtual: Boolean(db.isVirtualSupabase), features: { attendance: Boolean(ctx.attendanceEnabled) } });
+  app.get('/api/health', async (_req, res) => {
+    try {
+      await db.get('SELECT 1 AS ok');
+      res.json({ ok: true, db: 'supabase-postgres', schema: db.schema, storage: 'supabase', features: { attendance: Boolean(ctx.attendanceEnabled) } });
+    } catch {
+      res.status(503).json({ ok: false });
+    }
   });
 
   if (options.attachExtraRoutes) {

@@ -5,10 +5,12 @@ import { createAppServer } from '../server/server.js';
 import { createStorageService } from '../server/services/storageService.js';
 import { createChatRouter } from '../server/routes/chat.js';
 import { initChatSocket } from '../server/socket/chatSocket.js';
+import { makeTestEnv, cleanupTestEnv } from './helpers/supabaseTestEnv.js';
 
 async function startChatTestServer() {
+  const testEnv = makeTestEnv('p3');
   const srv = await createAppServer({
-    env: { databaseUrl: '', virtualPgDir: '', supabaseUrl: '', supabaseServiceKey: '', demo: true, port: 0, host: '127.0.0.1' },
+    env: testEnv,
     attachExtraRoutes: async (app, ctx) => {
       ctx.storageService = createStorageService(ctx);
       initChatSocket(ctx);
@@ -17,7 +19,7 @@ async function startChatTestServer() {
   });
   await new Promise(resolveListen => srv.httpServer.listen(0, '127.0.0.1', resolveListen));
   const { port } = srv.httpServer.address();
-  return { srv, baseUrl: `http://127.0.0.1:${port}` };
+  return { srv, testEnv, baseUrl: `http://127.0.0.1:${port}` };
 }
 
 async function reqJson(baseUrl, path, { method = 'GET', body, token } = {}) {
@@ -46,11 +48,12 @@ function connectSocket(baseUrl, token) {
 }
 
 test('Phase 3: Real-time 2-way Socket.IO Chat, Presence, Nicknames, Read Receipts, Private Signed URLs, Strict Video Block, Readonly/Hidden', async t => {
-  const { srv, baseUrl } = await startChatTestServer();
+  const { srv, testEnv, baseUrl } = await startChatTestServer();
   const sockets = [];
   t.after(async () => {
     for (const s of sockets) s.close();
     await srv.close();
+    await cleanupTestEnv(testEnv, srv.ctx.supabase);
   });
 
   const learnerLogin = await reqJson(baseUrl, '/api/auth/demo', { method: 'POST', body: { role: 'user' } });
@@ -136,14 +139,14 @@ test('Phase 3: Real-time 2-way Socket.IO Chat, Presence, Nicknames, Read Receipt
     return { status: res.status, data: await res.json() };
   }
 
-  // PNG upload -> Signed URL from Virtual Supabase Private Storage
+  // PNG upload -> Signed URL from Supabase Private Storage
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
   const pngRes = await uploadFile(pngBytes, 'bai-tap.png', 'image/png');
   assert.equal(pngRes.status, 201);
   assert.equal(pngRes.data.messageType, 'image');
-  assert.ok(pngRes.data.attachmentUrl.startsWith('/api/storage/signed?'));
+  assert.ok(pngRes.data.attachmentUrl.startsWith(`${testEnv.supabaseUrl.replace(/\/$/, '')}/storage/v1/object/sign/`));
 
-  const fetchedUpload = await fetch(`${baseUrl}${pngRes.data.attachmentUrl}`);
+  const fetchedUpload = await fetch(pngRes.data.attachmentUrl);
   assert.equal(fetchedUpload.status, 200);
 
   // PDF document upload
