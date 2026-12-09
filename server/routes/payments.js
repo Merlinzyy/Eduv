@@ -3,6 +3,8 @@ import express from 'express';
 import multer from 'multer';
 import { MAX_IMAGE_BYTES } from '../services/storageService.js';
 import { fail, num, str } from '../utils/helpers.js';
+import { auditAttendance, lockClass, systemMessage } from '../services/attendanceService.js';
+import { settlePayment } from '../services/settlementService.js';
 
 function formatPayment(row) {
   return {
@@ -22,6 +24,7 @@ function formatPayment(row) {
     platformFee: Number(row.platform_fee),
     tutorNetAmount: Number(row.tutor_net_amount),
     status: row.status,
+    settlement: row.settlement_tutor_amount == null ? null : { tutorAmount: Number(row.settlement_tutor_amount), refundAmount: Number(row.settlement_refund_amount), feeAmount: Number(row.settlement_fee_amount) },
     receiptPath: row.receipt_path ?? null,
     createdAt: Number(row.created_at),
     paidAt: row.paid_at == null ? null : Number(row.paid_at),
@@ -63,12 +66,15 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
 
       const { payment, confirmation } = await db.withTransaction(async tx => {
         const cls = await tx.get(
-          'SELECT * FROM teaching_confirmations WHERE id = $1 AND learner_id = $2',
+          'SELECT * FROM teaching_confirmations WHERE id = $1 AND learner_id = $2 FOR UPDATE',
           [confirmationId, learner.id]
         );
         if (!cls) fail(404, 'Không tìm thấy lớp học.');
         if (cls.status === 'pending') {
-          if (req.body?.autoConfirm) {
+          if (req.body?.autoConfirm && req.body?.policyAccepted === true) {
+            await tx.run("UPDATE teaching_confirmations SET attendance_policy_version = 'dual-v1', learner_policy_accepted_at = $1 WHERE id = $2", [now, cls.id]);
+            cls.learner_policy_accepted_at = now;
+            await auditAttendance(tx, cls, learner.id, 'policy_accepted', { version: 'dual-v1' }, null, now);
             await tx.run(
               "UPDATE teaching_confirmations SET learner_confirmed = 1, status = 'awaiting_payment', confirmed_at = $1 WHERE id = $2",
               [now, cls.id]
@@ -83,6 +89,7 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
           fail(409, 'Lớp học không ở trạng thái chờ thanh toán.');
         }
 
+        if (!cls.learner_policy_accepted_at || !cls.tutor_policy_accepted_at) fail(409, 'Hai bên cần chấp nhận chính sách điểm danh trước khi thanh toán.');
         const existing = await tx.get('SELECT * FROM payments WHERE confirmation_id = $1', [cls.id]);
         if (existing) {
           if (['held_in_escrow', 'released'].includes(existing.status)) {
@@ -274,11 +281,12 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
     try {
       const rows = await db.all(
         `SELECT p.*, pa.name AS payer_name, ta.name AS tutor_name, tc.title AS class_title,
-                tc.status AS class_status, tc.dispute_reason
+                tc.status AS class_status, tc.dispute_reason, ps.tutor_amount AS settlement_tutor_amount, ps.refund_amount AS settlement_refund_amount, ps.fee_amount AS settlement_fee_amount
          FROM payments p
          JOIN accounts pa ON pa.id = p.payer_user_id
          JOIN accounts ta ON ta.id = p.tutor_id
          JOIN teaching_confirmations tc ON tc.id = p.confirmation_id
+         LEFT JOIN payment_settlements ps ON ps.payment_id = p.id
          WHERE p.payer_user_id = $1 OR p.tutor_id = $1
          ORDER BY p.created_at DESC`,
         [req.account.id]
@@ -294,11 +302,12 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
     try {
       const rows = await db.all(
         `SELECT p.*, pa.name AS payer_name, ta.name AS tutor_name, tc.title AS class_title,
-                tc.status AS class_status, tc.dispute_reason
+                tc.status AS class_status, tc.dispute_reason, ps.tutor_amount AS settlement_tutor_amount, ps.refund_amount AS settlement_refund_amount, ps.fee_amount AS settlement_fee_amount
          FROM payments p
          JOIN accounts pa ON pa.id = p.payer_user_id
          JOIN accounts ta ON ta.id = p.tutor_id
          JOIN teaching_confirmations tc ON tc.id = p.confirmation_id
+         LEFT JOIN payment_settlements ps ON ps.payment_id = p.id
          ORDER BY p.created_at DESC`
       );
       const payments = rows.map(formatPayment);
@@ -306,9 +315,9 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
         totalCount: payments.length,
         heldEscrowCount: payments.filter(p => p.status === 'held_in_escrow').length,
         heldEscrowAmount: payments.filter(p => p.status === 'held_in_escrow').reduce((s, p) => s + p.tutorNetAmount, 0),
-        releasedAmount: payments.filter(p => p.status === 'released').reduce((s, p) => s + p.tutorNetAmount, 0),
-        refundedAmount: payments.filter(p => p.status === 'refunded').reduce((s, p) => s + p.amount, 0),
-        platformFeeTotal: payments.filter(p => p.status === 'released').reduce((s, p) => s + p.platformFee, 0),
+        releasedAmount: payments.reduce((s, p) => s + (p.settlement?.tutorAmount ?? (p.status === 'released' ? p.tutorNetAmount : 0)), 0),
+        refundedAmount: payments.reduce((s, p) => s + (p.settlement?.refundAmount ?? (p.status === 'refunded' ? p.amount : 0)), 0),
+        platformFeeTotal: payments.reduce((s, p) => s + (p.settlement?.feeAmount ?? (p.status === 'released' ? p.platformFee : 0)), 0),
       };
       res.json({ payments, summary });
     } catch (err) {
@@ -319,87 +328,30 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
   // POST /api/admin/payments/:id/resolve — Admin resolves held escrow (release to tutor or refund to learner's wallet)
   router.post('/admin/payments/:id/resolve', auth.requireRole('admin'), async (req, res, next) => {
     try {
-      const action = str(req.body?.action, 'Hành động', 1, 30);
-      if (!['release', 'refund'].includes(action)) fail(400, 'Hành động phải là release hoặc refund.');
-      const now = Date.now();
-
+      const action = req.body?.action;
+      if (!['release', 'refund', 'split'].includes(action)) fail(400, 'Hành động phải là release, refund hoặc split.');
+      const note = str(req.body?.note, 'Căn cứ xử lý', 10, 1500);
       const outcome = await db.withTransaction(async tx => {
-        const payment = await tx.get('SELECT * FROM payments WHERE id = $1', [req.params.id]);
-        if (!payment) fail(404, 'Không tìm thấy giao dịch.');
-        if (payment.status !== 'held_in_escrow') fail(409, 'Chỉ có thể xử lý giao dịch đang tạm giữ Escrow.');
-
-        const cls = await tx.get('SELECT * FROM teaching_confirmations WHERE id = $1', [payment.confirmation_id]);
-        const netAmount = Number(payment.tutor_net_amount);
-        const fullAmount = Number(payment.amount);
-
-        if (action === 'release') {
-          await tx.run("UPDATE payments SET status = 'released', released_at = $1 WHERE id = $2", [now, payment.id]);
-          await tx.run(
-            `UPDATE teaching_confirmations
-             SET status = 'completed', learner_completed = 1, tutor_completed = 1, completed_at = $1
-             WHERE id = $2`,
-            [now, cls.id]
-          );
-          await tx.run(
-            `UPDATE tutor_wallets
-             SET escrow_balance = GREATEST(0, escrow_balance - $1), available_balance = available_balance + $1, updated_at = $2
-             WHERE tutor_id = $3`,
-            [netAmount, now, payment.tutor_id]
-          );
-          const wallet = await tx.get('SELECT available_balance FROM tutor_wallets WHERE tutor_id = $1', [payment.tutor_id]);
-          await tx.run(
-            `INSERT INTO wallet_transactions (id, tutor_id, payment_id, type, amount, balance_after, note, created_at)
-             VALUES ($1, $2, $3, 'escrow_release', $4, $5, $6, $7)`,
-            [randomUUID(), payment.tutor_id, payment.id, netAmount, Number(wallet?.available_balance ?? netAmount), `Admin giải ngân (${payment.order_code})`, now]
-          );
-        } else {
-          await tx.run("UPDATE payments SET status = 'refunded', refunded_at = $1 WHERE id = $2", [now, payment.id]);
-          await tx.run(
-            `UPDATE teaching_confirmations
-             SET status = 'cancelled', cancelled_at = $1, cancel_reason = 'Admin hoàn tiền giải quyết tranh chấp'
-             WHERE id = $2`,
-            [now, cls.id]
-          );
-          await tx.run(
-            `UPDATE tutor_wallets
-             SET escrow_balance = GREATEST(0, escrow_balance - $1), updated_at = $2
-             WHERE tutor_id = $3`,
-            [netAmount, now, payment.tutor_id]
-          );
-          const tutorWallet = await tx.get('SELECT escrow_balance FROM tutor_wallets WHERE tutor_id = $1', [payment.tutor_id]);
-          await tx.run(
-            `INSERT INTO wallet_transactions (id, tutor_id, payment_id, type, amount, balance_after, note, created_at)
-             VALUES ($1, $2, $3, 'escrow_refund', $4, $5, $6, $7)`,
-            [randomUUID(), payment.tutor_id, payment.id, -netAmount, Number(tutorWallet?.escrow_balance ?? 0), `Admin hoàn tiền (${payment.order_code})`, now]
-          );
-
-          await tx.run(
-            `INSERT INTO tutor_wallets (tutor_id, available_balance, escrow_balance, pending_withdrawal_balance, refund_balance, updated_at)
-             VALUES ($1, 0, 0, 0, $2, $3)
-             ON CONFLICT (tutor_id)
-             DO UPDATE SET refund_balance = tutor_wallets.refund_balance + EXCLUDED.refund_balance, updated_at = EXCLUDED.updated_at`,
-            [payment.payer_user_id, fullAmount, now]
-          );
-          const learnerWallet = await tx.get('SELECT refund_balance FROM tutor_wallets WHERE tutor_id = $1', [payment.payer_user_id]);
-          await tx.run(
-            `INSERT INTO wallet_transactions (id, tutor_id, payment_id, type, amount, balance_after, note, created_at)
-             VALUES ($1, $2, $3, 'refund_credit', $4, $5, $6, $7)`,
-            [randomUUID(), payment.payer_user_id, payment.id, fullAmount, Number(learnerWallet?.refund_balance ?? fullAmount), `Admin hoàn tiền lớp "${cls.title}" (${payment.order_code})`, now]
-          );
-        }
-
-        const fresh = await tx.get('SELECT * FROM payments WHERE id = $1', [payment.id]);
-        return { payment: fresh, cls };
+        const original = await tx.get('SELECT * FROM payments WHERE id = $1', [req.params.id]);
+        if (!original) fail(404, 'Không tìm thấy giao dịch.');
+        const cls = await lockClass(tx, original.confirmation_id, req.account, true);
+        if (cls.status !== 'active') fail(409, 'Lớp đã kết thúc.');
+        const recognized = action === 'release' ? Number(original.amount) : action === 'refund' ? 0 : num(req.body?.recognizedAmount, 'Học phí được công nhận', 0, Number(original.amount), true);
+        const settlement = await settlePayment(tx, cls, req.account, recognized, note);
+        const msg = await systemMessage(tx, cls, `Admin đã xử lý lớp "${cls.title}": gia sư nhận ${settlement.tutorAmount.toLocaleString('vi-VN')}đ, hoàn vào ví học viên ${settlement.refundAmount.toLocaleString('vi-VN')}đ, phí sàn ${settlement.feeAmount.toLocaleString('vi-VN')}đ. Căn cứ: ${note}`);
+        const payment = await tx.get('SELECT * FROM payments WHERE id = $1', [original.id]);
+        return { payment, cls, msg, settlement };
       });
+      emitToConversation?.(outcome.cls.conversation_id, 'message:new', outcome.msg);
 
       const participants = [outcome.cls.learner_id, outcome.cls.tutor_id];
-      emitToConversation?.(outcome.cls.conversation_id, 'class:updated', { confirmationId: outcome.cls.id });
+      emitToConversation?.(outcome.cls.conversation_id, 'class:updated', { conversationId: outcome.cls.conversation_id });
       emitToUsers?.(participants, 'payment:updated', { paymentId: outcome.payment.id });
       emitToUsers?.(participants, 'wallet:updated', {});
       emitToRole?.('admin', 'payments', {});
       emitAll?.('catalog', {});
 
-      res.json(formatPayment(outcome.payment));
+      res.json({ ...formatPayment(outcome.payment), settlement: outcome.settlement });
     } catch (err) {
       next(err);
     }

@@ -1,3 +1,4 @@
+import { completeAttendance } from './attendance-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppServer } from '../server/server.js';
@@ -69,7 +70,7 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
       conversationId: convId,
       title: 'Toán 12 Luyện Thi Đại Học',
       subject: 'Toán',
-      totalSessions: 10,
+      policyAccepted: true, totalSessions: 10,
       agreedHourlyRate: 180000,
       scheduleNote: 'Tối thứ 3, 5 lúc 19h30',
     },
@@ -78,7 +79,7 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
   const classId = clsRes.data.id;
 
   // 2. Learner confirms -> Techcombank payment created with 7.2% platform fee (129,600đ; net = 1,670,400đ)
-  await reqJson(baseUrl, `/api/classes/${classId}/confirm`, { method: 'POST', token: learnerToken });
+  await reqJson(baseUrl, `/api/classes/${classId}/confirm`, { method: 'POST', token: learnerToken, body: { policyAccepted: true } });
   const createPay = await reqJson(baseUrl, '/api/payments/create', {
     method: 'POST',
     token: learnerToken,
@@ -130,6 +131,7 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
   assert.equal(blockedResignSubmit.status, 409);
 
   // 6. Dual completion -> releases 1,670,400đ to availableBalance
+  await completeAttendance(baseUrl, classId, tutorToken, learnerToken);
   const lDone = await reqJson(baseUrl, `/api/classes/${classId}/complete`, { method: 'POST', token: learnerToken });
   assert.equal(lDone.data.status, 'active');
 
@@ -197,11 +199,11 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
       conversationId: minhConv.data.id,
       title: 'IELTS Speaking 7.0',
       subject: 'IELTS',
-      totalSessions: 5,
+      policyAccepted: true, totalSessions: 5,
       agreedHourlyRate: 220000,
     },
   });
-  await reqJson(baseUrl, `/api/classes/${minhClass.data.id}/confirm`, { method: 'POST', token: learnerToken });
+  await reqJson(baseUrl, `/api/classes/${minhClass.data.id}/confirm`, { method: 'POST', token: learnerToken, body: { policyAccepted: true } });
   const minhPay = await reqJson(baseUrl, '/api/payments/create', {
     method: 'POST',
     token: learnerToken,
@@ -223,7 +225,7 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
   const resolveRefund = await reqJson(baseUrl, `/api/admin/payments/${minhPay.data.payment.id}/resolve`, {
     method: 'POST',
     token: adminToken,
-    body: { action: 'refund' },
+    body: { action: 'refund', note: 'Hoàn tiền toàn bộ theo yêu cầu và hồ sơ lớp học.' },
   });
   assert.equal(resolveRefund.status, 200);
   assert.equal(resolveRefund.data.status, 'refunded');

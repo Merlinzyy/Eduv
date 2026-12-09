@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import bcrypt from 'bcryptjs';
 import { projectRoot } from './env.js';
+import { migrateLegacyDisputes } from '../services/attendanceService.js';
 
 export const DEMO_PASSWORD = 'EduvDemo2026!';
 
@@ -36,6 +37,7 @@ export async function verifyPasswordAsync(password, hash) {
 export async function initDatabase(db, options = {}) {
   const ddl = readFileSync(resolve(projectRoot, 'database', 'schema.sql'), 'utf8');
   await db.exec(ddl);
+  await migrateLegacyDisputes(db);
 
   const shouldSeedDemo = options.demo ?? (process.env.EDUV_DEMO !== '0');
   if (shouldSeedDemo) {

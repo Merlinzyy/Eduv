@@ -547,3 +547,23 @@ dialog .toast { position: sticky; bottom: 8px; margin: 0 auto 8px; left: auto; t
   .bank-transfer-box { grid-template-columns: 1fr; }
   .qr-card { max-width: 170px; margin-inline: auto; }
 }
+/* Course attendance: reuse the existing dialog, button and status design. */
+.attendance-summary { display:flex; flex-wrap:wrap; gap:12px 20px; padding:16px; border-radius:12px; background:#edf7f3; color:#174d40; margin-bottom:16px; }
+.attendance-session { border:1px solid #d4e4de; border-radius:12px; padding:16px; margin:14px 0; min-width:0; }
+.attendance-session-head { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+.attendance-session h3 { margin:0; font-size:1rem; }
+.attendance-session p, .attendance-history p { overflow-wrap:anywhere; white-space:pre-line; }
+.attendance-session details, .attendance-policy, .attendance-cancel, .attendance-history { margin:14px 0; }
+.attendance-session summary, .attendance-policy summary, .attendance-cancel summary, .attendance-history summary, .attendance-settlement + details summary { cursor:pointer; padding:10px 0; font-weight:600; }
+.attendance-form { margin:12px 0; }
+.attendance-form > .button { justify-self:start; }
+.attendance-consent { display:flex; align-items:flex-start; gap:10px; margin:12px 0; line-height:1.5; }
+.attendance-consent input { flex:0 0 auto; width:18px; height:18px; margin-top:3px; }
+.attendance-reports { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; background:#f6f9f8; border-radius:8px; padding:0 12px; }
+.attendance-settlement { margin-top:22px; padding-top:12px; border-top:2px solid #d4e4de; }
+.attendance-money-preview { padding:12px; background:#edf7f3; border-radius:8px; font-weight:600; }
+.attendance-history article { border-bottom:1px solid #d4e4de; padding:8px 0; }
+.attendance-evidence { display:block; margin:6px 0; overflow-wrap:anywhere; }
+.attendance-evidence a { color:var(--teal-dark); text-decoration:underline; }
+.attendance-updates { padding:12px; border:1px solid #c3dccf; border-radius:8px; }
+@media (max-width:600px) { .attendance-reports { grid-template-columns:1fr; gap:0; } .attendance-session { padding:12px; } .attendance-session-head .status { white-space:normal; } .attendance-form .form-grid { grid-template-columns:1fr; } .attendance-form input { max-width:100%; min-width:0; } }

@@ -73,6 +73,7 @@ export async function createAppServer(options = {}) {
     emitToRole,
     emitToConversation,
     emitAll,
+    closeTasks: [],
   };
 
   app.use('/api', createAuthRouter(ctx));
@@ -80,7 +81,7 @@ export async function createAppServer(options = {}) {
   app.use('/api', createAdminRouter(ctx));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, db: db.dialect, virtual: Boolean(db.isVirtualSupabase) });
+    res.json({ ok: true, db: db.dialect, virtual: Boolean(db.isVirtualSupabase), features: { attendance: Boolean(ctx.attendanceEnabled) } });
   });
 
   if (options.attachExtraRoutes) {
@@ -88,7 +89,7 @@ export async function createAppServer(options = {}) {
   }
 
   app.use('/api', (_req, _res, next) => {
-    next(new HttpError(404, 'Không tìm thấy yêu cầu.'));
+    next(new HttpError(404, 'Không tìm thấy yêu cầu.', { code: 'API_ROUTE_NOT_FOUND' }));
   });
 
   const publicDir = resolve(projectRoot, 'public');
@@ -133,6 +134,7 @@ export async function createAppServer(options = {}) {
     env,
     ctx,
     async close() {
+      for (const cleanup of ctx.closeTasks) await cleanup();
       await new Promise(resolveClose => io.close(resolveClose));
       if (httpServer.listening) {
         await new Promise(resolveClose => httpServer.close(resolveClose));

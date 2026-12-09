@@ -240,6 +240,8 @@ const chatWidget = createChatController({
   toast,
   requireLogin: next => dialogs.auth(false, next),
   openBankPayment: paymentData => dialogs.bankPayment(paymentData),
+  openAttendance: id => dialogs.attendance(id),
+  openEnrollment: id => dialogs.enroll(id),
   onCatalogUpdated: () => refreshListings(),
   onAccountUpdated: () => { if (account) refreshAccount().catch(() => {}); },
   onReviewsUpdated: () => dialogs.refresh('reviews'),
@@ -275,6 +277,11 @@ const dialogs = createDialogs({
   startChat: tutorId => chatWidget.startWithTutor(tutorId),
   openInbox: convId => chatWidget.open(convId),
   launchPayment: clsId => chatWidget.launchPayment(clsId),
+  onAttendanceChanged: () => {
+    chatWidget.refreshInboxOnly().catch(() => {});
+    if (account) refreshAccount().catch(() => {});
+    refreshListings();
+  },
   onPaymentVerified: () => {
     chatWidget.refreshInboxOnly().catch(() => {});
     refreshListings();

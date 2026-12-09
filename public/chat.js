@@ -1,4 +1,5 @@
 import { getToken } from './auth.js';
+import { attendancePolicyText, policyCheckbox } from './attendance.js';
 import { api, avatar, classStatuses, emptyState, escape, formatBytes, formatDate, icon, linkifySafe, money } from './ui.js';
 
 const VIDEO_EXT_RE = /\.(mp4|mov|avi|mkv|webm|flv|wmv|m4v|3gp|3g2|mpeg|mpg|ogv|ts|mts|m2ts|vob)$/i;
@@ -224,13 +225,14 @@ export function createChatController(context) {
           <input name="agreedHourlyRate" type="number" min="1000" max="10000000" value="${defaultRate}" placeholder="Học phí/buổi (đ)" required>
           <input class="full" name="scheduleNote" placeholder="Lịch học dự kiến (VD: T2, T4 lúc 19h00)" maxlength="300">
         </div>
+        <details><summary>Chính sách điểm danh và hoàn tiền</summary><p>${attendancePolicyText}</p></details>${policyCheckbox()}
         <div class="chat-class-actions"><button type="submit" class="button button-primary">Gửi đề nghị lớp học</button></div>
       </form>`;
     }
 
     if (activeOrPending) {
       const c = activeOrPending;
-      const statusBadge = `<span class="status ${c.status === 'active' ? 'approved' : 'pending'}">${escape(classStatuses[c.status] || c.status)}</span>`;
+      const statusBadge = `<span class="status ${c.status === 'active' ? 'approved' : 'pending'}">${c.disputeStatus === 'open' ? 'Đang xử lý yêu cầu hủy' : escape(classStatuses[c.status] || c.status)}</span>`;
       let actionsHtml = '';
 
       if (c.status === 'pending') {
@@ -252,13 +254,14 @@ export function createChatController(context) {
         const myDone = isLearner ? c.learnerCompleted : c.tutorCompleted;
         const peerDone = isLearner ? c.tutorCompleted : c.learnerCompleted;
         actionsHtml = `<span class="chat-class-note">Escrow giữ: <strong>${money(c.totalAmount)}</strong> · HV: ${c.learnerCompleted ? 'Đã XN' : 'Chưa'} · GS: ${c.tutorCompleted ? 'Đã XN' : 'Chưa'}</span>
-          ${!myDone ? `<button type="button" class="button button-primary" data-chat-action="complete-class" data-id="${escape(c.id)}">${icon('check')} Xác nhận hoàn thành khóa học</button>` : `<span class="status approved">${peerDone ? 'Đã tất toán' : 'Bạn đã XN hoàn thành — Chờ đối phương'}</span>`}
-          ${c.disputeReason ? `<span class="status pending">Đã gửi Admin xử lý</span>` : `<button type="button" class="button button-danger" data-chat-action="dispute-class" data-id="${escape(c.id)}">Yêu cầu Admin hủy / xử lý</button>`}`;
+          ${!myDone && c.readyToComplete ? `<button type="button" class="button button-primary" data-chat-action="complete-class" data-id="${escape(c.id)}">${icon('check')} Xác nhận hoàn thành khóa học</button>` : myDone ? `<span class="status approved">${peerDone ? 'Đã tất toán' : 'Bạn đã XN hoàn thành — Chờ đối phương'}</span>` : ''}
+          ${c.disputeStatus === 'open' ? `<span class="status pending">Đã gửi Admin xử lý · Khóa tất toán</span>` : `<button type="button" class="button button-danger" data-chat-action="dispute-class" data-id="${escape(c.id)}">Yêu cầu Admin hủy / xử lý</button>`}`;
       }
 
       return `<div class="chat-class-card">
         <div class="chat-class-top"><div><strong>${escape(c.title)}</strong> <small>(${escape(c.subject)} · ${c.totalSessions} buổi · ${money(c.totalAmount)})</small></div>${statusBadge}</div>
         ${c.scheduleNote ? `<p class="chat-class-schedule">Lịch học: ${escape(c.scheduleNote)}</p>` : ''}
+        ${c.status === 'active' ? `<p class="chat-class-schedule"><strong>${c.summary?.confirmed || 0}/${c.totalSessions} buổi đã xác minh</strong> · ${c.summary?.pending || 0} chờ xác minh · ${c.summary?.disputed || 0} có vấn đề</p><button type="button" class="button button-quiet" data-chat-action="attendance" data-id="${escape(c.id)}">Lịch học &amp; điểm danh</button>` : ''}
         <div class="chat-class-actions">${actionsHtml}</div>
       </div>`;
     }
@@ -523,29 +526,9 @@ export function createChatController(context) {
       if (action === 'pick-image') dock.querySelector('#chat-image-input')?.click();
       if (action === 'pick-file') dock.querySelector('#chat-file-input')?.click();
 
-      if (action === 'confirm-and-pay') {
-        await api(`/classes/${encodeURIComponent(id)}/confirm`, {});
-        await launchPayment(id, false);
-      }
-      if (action === 'pay-class') {
-        await launchPayment(id, false);
-      }
-      if (action === 'complete-class') {
-        const res = await api(`/classes/${encodeURIComponent(id)}/complete`, {});
-        context.toast(res.status === 'completed'
-          ? 'Cả 2 bên đã xác nhận hoàn thành! Học phí đã được tất toán.'
-          : 'Đã ghi nhận xác nhận hoàn thành của bạn. Chờ bên còn lại.');
-        await loadConversation(activeChatId, { markRead: false });
-        context.onClassOrPaymentChange?.();
-      }
-      if (action === 'dispute-class') {
-        await api(`/classes/${encodeURIComponent(id)}/dispute`, {
-          reason: 'Yêu cầu Quản trị viên xem xét hủy/hoàn tiền hoặc giải ngân lớp học.',
-        });
-        context.toast('Đã gửi yêu cầu cho Quản trị viên xử lý.');
-        await loadConversation(activeChatId, { markRead: false });
-        context.onClassOrPaymentChange?.();
-      }
+      if (action === 'confirm-and-pay') context.openEnrollment(id);
+      if (action === 'pay-class') await launchPayment(id, false);
+      if (['attendance', 'complete-class', 'dispute-class'].includes(action)) await context.openAttendance(id);
       if (action === 'cancel-class') {
         await api(`/classes/${encodeURIComponent(id)}/cancel`, { reason: 'Hủy qua cuộc trò chuyện' });
         context.toast('Đã hủy đề nghị lớp học.');
@@ -589,6 +572,7 @@ export function createChatController(context) {
           totalSessions: Number(data.totalSessions),
           agreedHourlyRate: Number(data.agreedHourlyRate),
           scheduleNote: data.scheduleNote || '',
+          policyAccepted: data.policyAccepted === 'on',
         });
         showClassForm = false;
         await loadConversation(activeChatId, { markRead: false });

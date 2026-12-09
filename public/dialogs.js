@@ -4,6 +4,7 @@ import {
   formatDate, icon, modes, money, paymentStatuses, requestKinds, roles,
 } from './ui.js';
 import { createLocationPicker } from './map.js';
+import { createAttendancePanel, attendancePolicyText, policyCheckbox } from './attendance.js';
 
 const button = (label, command, options = {}) => `<button type="button" class="button ${options.style || 'button-quiet'}" data-dialog="${command}"${options.id ? ` data-value="${escape(options.id)}"` : ''}>${options.icon ? icon(options.icon) : ''}${label}</button>`;
 const note = (copy, type = '') => `<p class="notice ${type}">${icon(type === 'warn' ? 'warning' : 'shield')}${escape(copy)}</p>`;
@@ -33,6 +34,7 @@ export function createDialogs(context) {
   let adminTab = 'requests';
   let currentBankPayment = null;
   let picker = null;
+  const attendance = createAttendancePanel({ dialog, show, doing, getAccount: context.getAccount, getKind: () => kind, toast: context.toast, changed: () => context.onAttendanceChanged?.() });
 
   function close() { if (dialog.open) dialog.close(); }
 
@@ -309,6 +311,10 @@ export function createDialogs(context) {
     show('work', title, `${content}${history(me)}`, { wide: me.role === 'tutor' });
   }
 
+  function enroll(id) {
+    show('enroll', 'Xác nhận tham gia khóa học', `<form class="form" data-form="enroll" data-id="${escape(id)}"><p>${attendancePolicyText}</p>${policyCheckbox()}${error}<button type="submit" class="button button-primary">Đồng ý tham gia &amp; Thanh toán</button></form>`);
+  }
+
   async function myClasses() {
     const me = context.getAccount();
     if (!me) return auth(false, myClasses);
@@ -326,15 +332,15 @@ export function createDialogs(context) {
               btns = `<button type="button" class="button button-primary" data-dialog="cls-pay" data-value="${escape(c.id)}">Chuyển khoản &amp; OCR</button>`;
             } else if (c.status === 'active') {
               const myDone = isLearner ? c.learnerCompleted : c.tutorCompleted;
-              if (!myDone) btns = `<button type="button" class="button button-primary" data-dialog="cls-complete" data-value="${escape(c.id)}">Xác nhận hoàn thành</button>`;
+              if (!myDone && c.readyToComplete) btns = `<button type="button" class="button button-primary" data-dialog="cls-complete" data-value="${escape(c.id)}">Xác nhận hoàn thành</button>`;
             }
             return `<article class="review-item">
               <div>
                 <h3>${escape(c.title)} · ${money(c.totalAmount)}</h3>
                 <p>${escape(c.subject)} · ${c.totalSessions} buổi · Đối tác: ${escape(isLearner ? c.tutorName : c.learnerName)}</p>
-                <p>Trạng thái lớp: <strong>${escape(classStatuses[c.status] || c.status)}</strong>${c.paymentStatus ? ` · Thanh toán: <strong>${escape(paymentStatuses[c.paymentStatus] || c.paymentStatus)}</strong>` : ''}</p>
+                <p>${c.summary?.confirmed || 0}/${c.totalSessions} buổi đã xác minh · ${c.summary?.disputed || 0} có vấn đề</p><p>Trạng thái lớp: <strong>${c.disputeStatus === 'open' ? 'Đang xử lý yêu cầu hủy' : escape(classStatuses[c.status] || c.status)}</strong>${c.paymentStatus ? ` · Thanh toán: <strong>${escape(paymentStatuses[c.paymentStatus] || c.paymentStatus)}</strong>` : ''}</p>
               </div>
-              <div class="form-actions">${button('Mở chat', 'open-conv', { id: c.conversationId })}${btns}</div>
+              <div class="form-actions">${button('Lịch học & điểm danh', 'attendance', { id: c.id })}${button('Mở chat', 'open-conv', { id: c.conversationId })}${btns}</div>
             </article>`;
           }).join('')}</div>`
         : emptyState('cap', 'Chưa có lớp học nào', 'Trao đổi trong khung chat với gia sư/học viên để tạo và xác nhận lớp học.');
@@ -404,10 +410,11 @@ export function createDialogs(context) {
     if (context.getAccount()?.role !== 'admin') return;
     const request = quiet ? revision : show('reviews', 'Quản trị hệ thống EduV', '<p class="loading" role="status">Đang tải dữ liệu quản trị…</p>', { wide: true });
     try {
-      const [records, payData, withdrawals] = await Promise.all([
+      const [records, payData, withdrawals, attendanceQueue] = await Promise.all([
         api('/admin/requests'),
         api('/admin/payments'),
         api('/admin/withdrawals'),
+        api('/admin/attendance'),
       ]);
       if (revision !== request) return;
       reviewRecords = records;
@@ -415,13 +422,16 @@ export function createDialogs(context) {
       const pendingWd = withdrawals.filter(w => w.status === 'pending').length;
 
       const tabsHtml = `<div class="admin-tabs">
+        <button type="button" class="filter ${adminTab === 'attendance' ? 'selected' : ''}" data-dialog="admin-tab" data-value="attendance">Điểm danh &amp; yêu cầu hủy (${attendanceQueue.length})</button>
         <button type="button" class="filter ${adminTab === 'requests' ? 'selected' : ''}" data-dialog="admin-tab" data-value="requests">Yêu cầu kiểm duyệt (${pendingReq})</button>
         <button type="button" class="filter ${adminTab === 'payments' ? 'selected' : ''}" data-dialog="admin-tab" data-value="payments">Thanh toán &amp; Escrow (${payData.summary.heldEscrowCount})</button>
         <button type="button" class="filter ${adminTab === 'withdrawals' ? 'selected' : ''}" data-dialog="admin-tab" data-value="withdrawals">Yêu cầu rút tiền (${pendingWd})</button>
       </div>`;
 
       let tabBody = '';
-      if (adminTab === 'requests') {
+      if (adminTab === 'attendance') {
+        tabBody = attendanceQueue.length ? `<div class="review-list">${attendanceQueue.map(c => `<article class="review-item"><div><h3>${escape(c.title)}</h3><p>${c.confirmed}/${c.total} đã xác minh · ${c.disputed} có vấn đề · ${c.overdue} quá hạn</p><p>${c.disputeStatus === 'open' ? 'Đang xử lý yêu cầu hủy · tiền được khóa' : 'Cần đối chiếu buổi học'}</p></div>${button('Xem hồ sơ & xử lý', 'attendance', { id: c.classId })}</article>`).join('')}</div>` : emptyState('check', 'Chưa có hồ sơ cần xử lý', 'Các buổi quá hạn, có vấn đề hoặc yêu cầu hủy sẽ xuất hiện tại đây.');
+      } else if (adminTab === 'requests') {
         const empty = emptyState('shield', 'Chưa có yêu cầu', 'Hồ sơ gia sư, thay đổi vị trí và yêu cầu ngừng dạy sẽ xuất hiện ở đây.');
         tabBody = records.length
           ? `<div class="review-list">${records.map(record => `<article class="review-item"><div><h3>${escape(record.name)}</h3><p>${requestKinds[record.kind]} · ${formatDate(record.createdAt)}</p></div><span class="status ${record.status}">${statusLabel[record.status]}</span>${button(record.status === 'pending' ? 'Xem và duyệt' : 'Xem chi tiết', 'review-detail', { id: record.id })}</article>`).join('')}</div>`
@@ -432,18 +442,19 @@ export function createDialogs(context) {
           <div><span>Đang giữ Escrow</span><strong>${money(s.heldEscrowAmount)}</strong></div>
           <div><span>Đã tất toán gia sư</span><strong>${money(s.releasedAmount)}</strong></div>
           <div><span>Đã hoàn tiền</span><strong>${money(s.refundedAmount)}</strong></div>
-          <div><span>Phí sàn (7.2%)</span><strong>${money(s.platformFeeTotal)}</strong></div>
+          <div><span>Phí sàn đã ghi nhận</span><strong>${money(s.platformFeeTotal)}</strong></div>
         </div>`;
         const rowsHtml = payData.payments.length
           ? `<div class="review-list">${payData.payments.map(p => `<article class="review-item">
               <div>
                 <h3>${escape(p.orderCode)} · ${money(p.amount)}</h3>
                 <p>${escape(p.classTitle)} · HV: ${escape(p.payerName)} → GS: ${escape(p.tutorName)}</p>
-                <p>Phí (7.2%): ${money(p.platformFee)} · Thực nhận GS: ${money(p.tutorNetAmount)} · ${formatDate(p.createdAt)}</p>
+                <p>Phí dự kiến cả khóa: ${money(p.platformFee)} · Dự kiến gia sư cả khóa: ${money(p.tutorNetAmount)} · ${formatDate(p.createdAt)}</p>
                 ${p.disputeReason ? `<p class="notice warn">${icon('warning')} Tranh chấp/Hủy: ${escape(p.disputeReason)}</p>` : ''}
               </div>
               <span class="status ${p.status === 'released' ? 'approved' : p.status === 'refunded' || p.status === 'failed' ? 'rejected' : 'pending'}">${escape(paymentStatuses[p.status] || p.status)}</span>
-              ${p.status === 'held_in_escrow' ? `<div class="form-actions"><button type="button" class="button button-primary" data-dialog="admin-resolve-pay" data-value="${escape(p.id)}:release">Giải ngân</button><button type="button" class="button button-danger" data-dialog="admin-resolve-pay" data-value="${escape(p.id)}:refund">Hoàn tiền</button></div>` : ''}
+              ${p.settlement ? `<p>Đã chia: GS ${money(p.settlement.tutorAmount)} · Hoàn về ví HV ${money(p.settlement.refundAmount)} · Phí ${money(p.settlement.feeAmount)}</p>` : ''}
+              <div class="form-actions">${button('Xem hồ sơ & xử lý', 'attendance', { id: p.confirmationId })}</div>
             </article>`).join('')}</div>`
           : emptyState('credit-card', 'Chưa có giao dịch thanh toán', 'Các giao dịch Techcombank OCR & Escrow sẽ hiển thị tại đây.');
         tabBody = summaryHtml + rowsHtml;
@@ -552,24 +563,12 @@ export function createDialogs(context) {
         close();
         await context.openInbox(value);
       }
-      if (action === 'cls-confirm-pay') {
-        await api(`/classes/${encodeURIComponent(value)}/confirm`, {});
-        await context.launchPayment(value);
-      }
+      if (action === 'cls-confirm-pay') enroll(value);
+      if (action === 'attendance') await attendance.open(value);
       if (action === 'cls-pay') {
         await context.launchPayment(value);
       }
-      if (action === 'cls-complete') {
-        const res = await api(`/classes/${encodeURIComponent(value)}/complete`, {});
-        context.toast(res.status === 'completed' ? 'Đã tất toán học phí!' : 'Đã ghi nhận xác nhận hoàn thành.');
-        await myClasses();
-      }
-      if (action === 'admin-resolve-pay') {
-        const [payId, resolveAction] = value.split(':');
-        await api(`/admin/payments/${encodeURIComponent(payId)}/resolve`, { action: resolveAction });
-        context.toast(resolveAction === 'release' ? 'Đã giải ngân cho gia sư.' : 'Đã hoàn tiền vào ví học viên.');
-        await reviews(true);
-      }
+      if (action === 'cls-complete') await attendance.open(value);
       if (action === 'admin-review-wd') {
         const [wdId, decision] = value.split(':');
         await api(`/admin/withdrawals/${encodeURIComponent(wdId)}/review`, { decision });
@@ -602,6 +601,10 @@ export function createDialogs(context) {
         context.toast(action === 'login' ? 'Đã đăng nhập.' : 'Đã tạo tài khoản.');
         close();
         if (next) await next();
+      }
+      if (action === 'enroll') {
+        await api(`/classes/${encodeURIComponent(form.dataset.id)}/confirm`, { policyAccepted: true });
+        await context.launchPayment(form.dataset.id);
       }
       if (action === 'area') await searchArea(data.query);
       if (action === 'request') {
@@ -650,6 +653,7 @@ export function createDialogs(context) {
 
   function refresh(target) {
     if (!dialog.open) return;
+    if (kind === 'attendance' && ['classes', 'payments'].includes(target)) attendance.markChanged();
     if (kind === 'work' && target === 'account') work();
     if (kind === 'account' && target === 'account') account();
     if (kind === 'wallet' && (target === 'wallet' || target === 'account')) myWallet();
@@ -667,5 +671,5 @@ export function createDialogs(context) {
     }
   }
 
-  return { current: () => kind, close, auth, account, bankPayment, myWallet, detail, saved, subjects, area, work, myClasses, refresh };
+  return { current: () => kind, close, auth, account, bankPayment, myWallet, detail, saved, subjects, area, work, myClasses, enroll, attendance: attendance.open, refresh };
 }

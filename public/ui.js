@@ -72,6 +72,7 @@ export const paymentStatuses = {
   held_in_escrow: 'Đang tạm giữ (Escrow)',
   released: 'Đã tất toán',
   refunded: 'Đã hoàn tiền',
+  partially_refunded: 'Đã chia học phí & hoàn một phần',
   failed: 'Thất bại',
 };
 export const money = amount => `${new Intl.NumberFormat('vi-VN').format(Number(amount || 0))}đ`;
@@ -129,6 +130,6 @@ export async function api(path, body, method = body === undefined ? 'GET' : 'POS
   } catch {
     throw new Error('Chưa kết nối được với EduV. Hãy kiểm tra kết nối và thử lại.');
   }
-  if (!response.ok) throw Object.assign(new Error(result.error ?? 'Không thể kết nối với EduV.'), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(result.error ?? 'Không thể kết nối với EduV.'), { status: response.status, details: result.details });
   return result;
 }

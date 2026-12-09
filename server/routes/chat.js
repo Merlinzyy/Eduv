@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
 import { fail, listingSelect, str } from '../utils/helpers.js';
+import { getAttendance } from '../services/attendanceService.js';
 import { MAX_FILE_BYTES } from '../services/storageService.js';
 
 const URL_REGEX = /https?:\/\/[^\s<>"{}|\\^`[\]]+/i;
@@ -88,6 +89,7 @@ export function createChatRouter({ db, env, auth, presence, storageService, emit
       learnerCompleted: Number(row.learner_completed) === 1,
       status: row.status,
       disputeReason: row.dispute_reason || '',
+      disputeStatus: row.dispute_status || '',
       disputeRequestedBy: row.dispute_requested_by ?? null,
       disputeRequestedAt: row.dispute_requested_at == null ? null : Number(row.dispute_requested_at),
       createdAt: Number(row.created_at),
@@ -246,7 +248,7 @@ export function createChatRouter({ db, env, auth, presence, storageService, emit
       res.json({
         ...summary,
         messages,
-        classes: classRows.map(formatClassSummary),
+        classes: await Promise.all(classRows.map(async c => ({ ...formatClassSummary(c), ...(await getAttendance(db, c)) }))),
       });
     } catch (err) {
       next(err);

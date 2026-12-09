@@ -1,3 +1,4 @@
+import { completeAttendance } from './attendance-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startEduvServer } from '../server.mjs';
@@ -83,7 +84,7 @@ test('Phase 5: Full End-to-End Flow on Virtual Supabase PostgreSQL (Apply -> App
       conversationId: convRes.data.id,
       title: 'Hóa 12 Chuyên Sâu',
       subject: 'Hóa học',
-      totalSessions: 4,
+      policyAccepted: true, totalSessions: 4,
       agreedHourlyRate: 250000,
     },
   });
@@ -96,7 +97,7 @@ test('Phase 5: Full End-to-End Flow on Virtual Supabase PostgreSQL (Apply -> App
   });
   assert.equal(earlyReview.status, 400);
 
-  await reqJson(baseUrl, `/api/classes/${classId}/confirm`, { method: 'POST', token: learnerToken });
+  await reqJson(baseUrl, `/api/classes/${classId}/confirm`, { method: 'POST', token: learnerToken, body: { policyAccepted: true } });
   const payCreate = await reqJson(baseUrl, '/api/payments/create', {
     method: 'POST',
     token: learnerToken,
@@ -108,6 +109,7 @@ test('Phase 5: Full End-to-End Flow on Virtual Supabase PostgreSQL (Apply -> App
     body: { useDemoReceipt: true },
   });
 
+  await completeAttendance(baseUrl, classId, tutorToken, learnerToken);
   await reqJson(baseUrl, `/api/classes/${classId}/complete`, { method: 'POST', token: learnerToken });
   await reqJson(baseUrl, `/api/classes/${classId}/complete`, { method: 'POST', token: tutorToken });
 

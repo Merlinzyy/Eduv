@@ -6,6 +6,7 @@ import { createClassesRouter } from './server/routes/classes.js';
 import { createPaymentsRouter } from './server/routes/payments.js';
 import { createReviewsRouter } from './server/routes/reviews.js';
 import { initChatSocket } from './server/socket/chatSocket.js';
+import { processAttendanceNotifications } from './server/services/attendanceService.js';
 
 export async function startEduvServer(options = {}) {
   return createAppServer({
@@ -22,6 +23,18 @@ export async function startEduvServer(options = {}) {
       app.use('/api', createClassesRouter(ctx));
       app.use('/api', createPaymentsRouter(ctx));
       app.use('/api', createReviewsRouter(ctx));
+      let checking = null;
+      const checkAttendance = () => {
+        if (checking) return checking;
+        checking = processAttendanceNotifications(ctx)
+          .catch(error => console.error('[Attendance reminders]', error.message))
+          .finally(() => { checking = null; });
+        return checking;
+      };
+      const timer = setInterval(checkAttendance, 60_000);
+      timer.unref();
+      ctx.closeTasks.push(async () => { clearInterval(timer); await checking; });
+      await checkAttendance();
     },
   });
 }

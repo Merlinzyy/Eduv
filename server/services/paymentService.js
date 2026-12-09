@@ -121,7 +121,7 @@ export function createPaymentService({ db, env, emitToUsers, emitToConversation,
       fail(403, 'Bạn không có quyền xác minh đơn thanh toán này.');
     }
 
-    if (['held_in_escrow', 'released'].includes(existingPayment.status)) {
+    if (['held_in_escrow', 'released', 'partially_refunded', 'refunded'].includes(existingPayment.status)) {
       const confirmation = await db.get('SELECT * FROM teaching_confirmations WHERE id = $1', [existingPayment.confirmation_id]);
       return {
         alreadyProcessed: true,
@@ -152,13 +152,12 @@ export function createPaymentService({ db, env, emitToUsers, emitToConversation,
     const txnNo = `TCBOCR${now.toString().slice(-8)}`;
 
     const outcome = await db.withTransaction(async tx => {
-      const payment = await tx.get('SELECT * FROM payments WHERE order_code = $1', [orderCode]);
-      if (['held_in_escrow', 'released'].includes(payment.status)) {
-        const confirmation = await tx.get('SELECT * FROM teaching_confirmations WHERE id = $1', [payment.confirmation_id]);
+      const confirmation = await tx.get('SELECT * FROM teaching_confirmations WHERE id = $1 FOR UPDATE', [existingPayment.confirmation_id]);
+      const payment = await tx.get('SELECT * FROM payments WHERE order_code = $1 FOR UPDATE', [orderCode]);
+      if (!payment) fail(409, 'Mã thanh toán đã thay đổi.');
+      if (['held_in_escrow', 'released', 'partially_refunded', 'refunded'].includes(payment.status)) {
         return { alreadyProcessed: true, payment, confirmation, systemMsg: null };
       }
-
-      const confirmation = await tx.get('SELECT * FROM teaching_confirmations WHERE id = $1', [payment.confirmation_id]);
       if (!confirmation || !['awaiting_payment', 'pending'].includes(confirmation.status)) {
         fail(409, 'Trạng thái lớp học không hợp lệ để thanh toán.');
       }
