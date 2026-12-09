@@ -121,9 +121,9 @@ export function createDialogs(context) {
 
   function bankPayment(paymentData) {
     currentBankPayment = paymentData;
-    const { payment, bankInfo, demoReceiptText } = paymentData;
+    const { payment, bankInfo } = paymentData;
     const feePct = ((bankInfo.platformFeeRate ?? 0.072) * 100).toFixed(1);
-    show('bank-payment', 'Thanh toán chuyển khoản Techcombank + OCR', `
+    show('bank-payment', 'Thanh toán chuyển khoản Techcombank (Demo)', `
       <div class="bank-transfer-box">
         <div class="bank-qr-col">
           <div class="qr-card" aria-label="Mã VietQR minh họa">
@@ -145,14 +145,15 @@ export function createDialogs(context) {
           <div class="full"><dt>Nội dung chuyển khoản (Bắt buộc)</dt><dd><strong>${escape(bankInfo.transferContent)}</strong></dd></div>
         </dl>
       </div>
+      <div class="notice">
+        <strong>${icon('sparkles')} Phương thức xác minh (Demo):</strong>
+        <span>Hệ thống sử dụng OCR đọc số tiền, nội dung chuyển khoản (mã đơn <code>${escape(bankInfo.transferContent)}</code>), tài khoản nhận ${escape(bankInfo.bankName)} và đối chiếu tự động với tài khoản ngân hàng được kết nối.</span>
+      </div>
       <p class="notice">${icon('shield')} Tiền được giữ an toàn (Escrow). Phí sàn ${feePct}% (${money(payment.platformFee)}), gia sư thực nhận ${money(payment.tutorNetAmount)} khi cả 2 xác nhận hoàn thành.</p>
       <form class="form" data-form="verify-ocr" data-order-code="${escape(payment.orderCode)}">
-        ${field('Tải ảnh biên lai chuyển khoản (tùy chọn)', '<input type="file" name="receipt" accept="image/jpeg,image/png,image/webp,image/gif">')}
-        ${field('Nội dung OCR quét từ biên lai Techcombank (hoặc bấm điền mẫu Demo)', `<textarea name="ocrText" rows="4" placeholder="Ví dụ: TECHCOMBANK - STK: ${escape(bankInfo.accountNo)} - So tien: ${money(bankInfo.amount)} - Noi dung: ${escape(bankInfo.transferContent)}"></textarea>`)}
         ${error}
-        <div class="form-actions split">
-          ${demoReceiptText ? button('Điền biên lai mẫu Techcombank (Demo)', 'fill-demo-ocr', { icon: 'sparkles' }) : '<span></span>'}
-          <button type="submit" class="button button-primary">${icon('check')} Xác minh OCR &amp; Hoàn tất</button>
+        <div class="form-actions">
+          <button type="submit" class="button button-primary">${icon('check')} Xác nhận đã chuyển khoản (Demo)</button>
         </div>
       </form>
     `, { wide: true, description: `Khóa học: ${bankInfo.classTitle || 'EduV'} · Mã đơn: ${payment.orderCode}` });
@@ -533,10 +534,6 @@ export function createDialogs(context) {
       if (action === 'reviews') reviews();
       if (action === 'admin-tab') { adminTab = value; reviews(); }
       if (action === 'review-detail') reviewDetail(value);
-      if (action === 'fill-demo-ocr' && currentBankPayment?.demoReceiptText) {
-        const ta = dialog.querySelector('form[data-form="verify-ocr"] textarea[name="ocrText"]');
-        if (ta) ta.value = currentBankPayment.demoReceiptText;
-      }
       if (action === 'gps') context.locate();
       if (action === 'nationwide' && context.getAccount()?.role === 'admin') { context.showNationwide(); close(); }
       if (action === 'choose-subject') { close(); context.setSubject(value); }
@@ -625,13 +622,12 @@ export function createDialogs(context) {
       if (action === 'verify-ocr') {
         const orderCode = form.dataset.orderCode;
         const fd = new FormData();
-        const receiptFile = form.elements.receipt?.files?.[0];
-        if (receiptFile) fd.append('receipt', receiptFile);
-        fd.append('ocrText', data.ocrText || '');
-        if (!String(data.ocrText || '').trim()) fd.append('useDemoReceipt', 'false');
+        const demoText = currentBankPayment?.demoReceiptText || '';
+        fd.append('ocrText', demoText);
+        if (!demoText.trim()) fd.append('useDemoReceipt', 'true');
         await api(`/payments/${encodeURIComponent(orderCode)}/verify-ocr`, fd, 'POST');
         close();
-        context.toast('OCR đối chiếu thành công! Tiền đã vào Escrow và lớp học đã kích hoạt.');
+        context.toast('Xác nhận thanh toán Demo thành công! Tiền đã vào Escrow và lớp học đã kích hoạt.');
         context.onPaymentVerified?.();
       }
       if (action === 'withdraw') {
