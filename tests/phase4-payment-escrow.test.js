@@ -151,18 +151,49 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
   });
   assert.equal(blockedResignBalance.status, 409);
 
-  // 7. Tutor withdraws full balance -> Admin approves -> Balance = 0 -> Resign allowed!
+  // 7. Tutor saves bank accounts (max 2, verified=false), withdraws with bankAccountId -> Admin approves (verified=true) -> Balance = 0 -> Resign allowed!
+  const missingBankWd = await reqJson(baseUrl, '/api/wallet/withdraw', {
+    method: 'POST',
+    token: tutorToken,
+    body: { amount: 1_670_400 },
+  });
+  assert.equal(missingBankWd.status, 400);
+
+  const bank1 = await reqJson(baseUrl, '/api/bank-accounts', {
+    method: 'POST',
+    token: tutorToken,
+    body: { bankName: 'Techcombank', accountNo: '19039999000011', accountHolder: 'NGUYEN THAO LINH' },
+  });
+  assert.equal(bank1.status, 201);
+  assert.equal(bank1.data.verified, false);
+
+  const bank2 = await reqJson(baseUrl, '/api/bank-accounts', {
+    method: 'POST',
+    token: tutorToken,
+    body: { bankName: 'Vietcombank', accountNo: '0071001234567', accountHolder: 'NGUYEN THAO LINH' },
+  });
+  assert.equal(bank2.status, 201);
+
+  const bank3 = await reqJson(baseUrl, '/api/bank-accounts', {
+    method: 'POST',
+    token: tutorToken,
+    body: { bankName: 'MBBank', accountNo: '0909123456', accountHolder: 'NGUYEN THAO LINH' },
+  });
+  assert.equal(bank3.status, 409);
+
   const wdReq = await reqJson(baseUrl, '/api/wallet/withdraw', {
     method: 'POST',
     token: tutorToken,
-    body: {
-      amount: 1_670_400,
-      bankName: 'Techcombank',
-      bankAccountNo: '19039999000011',
-      bankAccountHolder: 'NGUYEN THAO LINH',
-    },
+    body: { amount: 1_670_400, bankAccountId: bank1.data.id },
   });
   assert.equal(wdReq.status, 201);
+
+  // Cannot delete bank account while pending withdrawal references it
+  const delPendingBank = await reqJson(baseUrl, `/api/bank-accounts/${bank1.data.id}`, {
+    method: 'DELETE',
+    token: tutorToken,
+  });
+  assert.equal(delPendingBank.status, 409);
 
   // Still pending withdrawal -> resign blocked 409
   const blockedPendingWd = await reqJson(baseUrl, '/api/requests', {
@@ -178,6 +209,17 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
     body: { decision: 'approved', note: 'Đã chuyển khoản' },
   });
   assert.equal(approveWd.status, 200);
+
+  const banksAfterApprove = await reqJson(baseUrl, '/api/bank-accounts', { token: tutorToken });
+  const verifiedBank1 = banksAfterApprove.data.find(b => b.id === bank1.data.id);
+  assert.equal(verifiedBank1.verified, true);
+  assert.ok(verifiedBank1.verifiedAt);
+
+  const delBank2 = await reqJson(baseUrl, `/api/bank-accounts/${bank2.data.id}`, {
+    method: 'DELETE',
+    token: tutorToken,
+  });
+  assert.equal(delBank2.status, 200);
 
   const allowResign = await reqJson(baseUrl, '/api/requests', {
     method: 'POST',

@@ -164,8 +164,41 @@ export function createDialogs(context) {
     if (!me) return auth(false, myWallet);
     const reqId = show('wallet', 'Ví & Rút tiền', '<p class="loading">Đang tải thông tin ví…</p>', { wide: true });
     try {
-      const w = await api('/payments/wallet');
+      const [w, bankList] = await Promise.all([
+        api('/payments/wallet'),
+        api('/bank-accounts').catch(() => []),
+      ]);
       if (revision !== reqId) return;
+      const bankAccounts = Array.isArray(bankList) && bankList.length ? bankList : (w.bankAccounts || []);
+      const bankAccountsHtml = bankAccounts.length
+        ? bankAccounts.map(acc => `
+            <article class="history-item">
+              <div>
+                <strong>${escape(acc.bankName)} · ${escape(acc.accountNo)}</strong>
+                <span class="status ${acc.verified ? 'approved' : 'pending'}">${acc.verified ? 'Đã xác minh' : 'Chưa xác minh'}</span>
+              </div>
+              <small>${escape(acc.accountHolder)}</small>
+              <div class="form-actions">${button('Xóa', 'delete-bank-account', { id: acc.id, style: 'button-danger' })}</div>
+            </article>
+          `).join('')
+        : '<p class="loading">Chưa có tài khoản ngân hàng nào được lưu.</p>';
+      const addBankFormHtml = bankAccounts.length < 2
+        ? `
+          <form class="form" data-form="add-bank-account">
+            <h3>Thêm tài khoản ngân hàng nhận tiền (${bankAccounts.length}/2)</h3>
+            <div class="form-grid">
+              ${field('Ngân hàng', input('bankName', 'Techcombank', 'required maxlength="80"'))}
+              ${field('Số tài khoản', input('accountNo', '', 'required minlength="6" maxlength="30" placeholder="Ví dụ: 1903..."'))}
+              ${field('Tên chủ tài khoản', input('accountHolder', me.name.toUpperCase(), 'required minlength="2" maxlength="100"'))}
+            </div>
+            ${error}
+            <div class="form-actions"><button type="submit" class="button">Lưu tài khoản ngân hàng</button></div>
+          </form>
+        `
+        : note('Bạn đã lưu tối đa 2 tài khoản ngân hàng trong hồ sơ.', '');
+      const bankSelectOptions = bankAccounts
+        .map(acc => `<option value="${escape(acc.id)}">${escape(acc.bankName)} · ${escape(acc.accountNo)} (${acc.verified ? 'Đã xác minh' : 'Chưa xác minh'})</option>`)
+        .join('');
       const txs = w.transactions?.length
         ? w.transactions.slice(0, 10).map(tx => `<article class="history-item"><div><strong>${escape(walletTxLabels[tx.type] || tx.type)}</strong><span>${tx.amount >= 0 ? '+' : ''}${money(tx.amount)}</span></div><small>${formatDate(tx.createdAt)}</small>${tx.note ? `<p>${escape(tx.note)}</p>` : ''}</article>`).join('')
         : '<p class="loading">Chưa có biến động ví.</p>';
@@ -180,16 +213,19 @@ export function createDialogs(context) {
           <div><span>Đang tạm giữ (Escrow)</span><strong>${money(w.escrowBalance)}</strong></div>
           <div><span>Chờ duyệt rút</span><strong>${money(w.pendingWithdrawalBalance)}</strong></div>
         </div>
+        <section class="request-history">
+          <h3>Tài khoản ngân hàng đã lưu (tối đa 2)</h3>
+          ${bankAccountsHtml}
+        </section>
+        ${addBankFormHtml}
         <form class="form" data-form="withdraw">
           <h3>Gửi yêu cầu rút tiền (Có thể rút: ${money(w.withdrawableBalance)})</h3>
           <div class="form-grid">
             ${field('Số tiền rút (đ)', input('amount', w.withdrawableBalance > 0 ? w.withdrawableBalance : '', `type="number" min="1000" max="${Math.max(1000, w.withdrawableBalance)}" required`))}
-            ${field('Ngân hàng nhận', input('bankName', 'Techcombank', 'required maxlength="80"'))}
-            ${field('Số tài khoản nhận', input('bankAccountNo', '', 'required minlength="6" maxlength="30" placeholder="Ví dụ: 1903..."'))}
-            ${field('Tên chủ tài khoản', input('bankAccountHolder', me.name.toUpperCase(), 'required minlength="2" maxlength="100"'))}
+            ${field('Chọn tài khoản ngân hàng nhận', `<select name="bankAccountId" required ${bankAccounts.length === 0 ? 'disabled' : ''}>${bankAccounts.length ? bankSelectOptions : '<option value="">Vui lòng thêm tài khoản ngân hàng trước</option>'}</select>`)}
           </div>
           ${error}
-          <div class="form-actions"><button type="submit" class="button button-primary" ${w.withdrawableBalance <= 0 ? 'disabled' : ''}>Gửi yêu cầu rút tiền</button></div>
+          <div class="form-actions"><button type="submit" class="button button-primary" ${w.withdrawableBalance <= 0 || bankAccounts.length === 0 ? 'disabled' : ''}>Gửi yêu cầu rút tiền</button></div>
         </form>
         <section class="request-history"><h3>Lịch sử yêu cầu rút tiền</h3>${withdrawalsHtml}</section>
         <section class="request-history"><h3>Lịch sử biến động ví</h3>${txs}</section>
@@ -530,6 +566,11 @@ export function createDialogs(context) {
       if (action === 'work') work();
       if (action === 'my-classes') myClasses();
       if (action === 'my-wallet') myWallet();
+      if (action === 'delete-bank-account') {
+        await api(`/bank-accounts/${encodeURIComponent(value)}`, undefined, 'DELETE');
+        await myWallet();
+        context.toast('Đã xóa tài khoản ngân hàng.');
+      }
       if (action === 'request') requestForm(value);
       if (action === 'reviews') reviews();
       if (action === 'admin-tab') { adminTab = value; reviews(); }
@@ -630,12 +671,19 @@ export function createDialogs(context) {
         context.toast('Xác nhận thanh toán Demo thành công! Tiền đã vào Escrow và lớp học đã kích hoạt.');
         context.onPaymentVerified?.();
       }
+      if (action === 'add-bank-account') {
+        await api('/bank-accounts', {
+          bankName: data.bankName,
+          accountNo: data.accountNo,
+          accountHolder: data.accountHolder,
+        });
+        await myWallet();
+        context.toast('Đã lưu tài khoản ngân hàng (Chưa xác minh).');
+      }
       if (action === 'withdraw') {
         await api('/wallet/withdraw', {
           amount: Number(data.amount),
-          bankName: data.bankName,
-          bankAccountNo: data.bankAccountNo,
-          bankAccountHolder: data.bankAccountHolder,
+          bankAccountId: data.bankAccountId,
         });
         await context.refreshAccount();
         await myWallet();

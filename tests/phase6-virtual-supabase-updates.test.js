@@ -182,16 +182,27 @@ test('Phase 6: Supabase Private Signed URLs, Multi-File Upload (10 max, <10MB), 
   await reqJson(baseUrl, `/api/classes/${cls2.data.id}/cancel`, { method: 'POST', token: tutor.data.token, body: { reason: 'Dừng lớp B' } });
 
   const wInfo = await reqJson(baseUrl, '/api/payments/wallet', { token: tutor.data.token });
+  const bankAcc = await reqJson(baseUrl, '/api/bank-accounts', {
+    method: 'POST',
+    token: tutor.data.token,
+    body: { bankName: 'Techcombank', accountNo: '1903000111222', accountHolder: 'NGUYEN THAO LINH' },
+  });
+  assert.equal(bankAcc.status, 201);
+  assert.equal(bankAcc.data.verified, false);
+
   const wdRes = await reqJson(baseUrl, '/api/wallet/withdraw', {
     method: 'POST',
     token: tutor.data.token,
-    body: { amount: wInfo.data.availableBalance, bankName: 'Techcombank', bankAccountNo: '1903000111222', bankAccountHolder: 'NGUYEN THAO LINH' },
+    body: { amount: wInfo.data.availableBalance, bankAccountId: bankAcc.data.id },
   });
+  assert.equal(wdRes.status, 201);
   await reqJson(baseUrl, `/api/admin/withdrawals/${wdRes.data.id}/review`, {
     method: 'POST',
     token: admin.data.token,
     body: { decision: 'approved' },
   });
+  const banksNow = await reqJson(baseUrl, '/api/bank-accounts', { token: tutor.data.token });
+  assert.equal(banksNow.data.find(b => b.id === bankAcc.data.id)?.verified, true);
 
   const resignRes = await reqJson(baseUrl, '/api/requests', {
     method: 'POST',

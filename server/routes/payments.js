@@ -30,10 +30,24 @@ function formatPayment(row) {
   };
 }
 
+function formatBankAccount(row) {
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    bankName: row.bank_name,
+    accountNo: row.account_no,
+    accountHolder: row.account_holder,
+    verified: Number(row.verified) === 1,
+    verifiedAt: row.verified_at == null ? null : Number(row.verified_at),
+    createdAt: Number(row.created_at),
+  };
+}
+
 function formatWithdrawal(row) {
   return {
     id: row.id,
     accountId: row.account_id,
+    bankAccountId: row.bank_account_id ?? null,
     accountName: row.account_name ?? null,
     accountEmail: row.account_email ?? null,
     amount: Number(row.amount),
@@ -175,6 +189,10 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
         'SELECT * FROM withdrawal_requests WHERE account_id = $1 ORDER BY created_at DESC LIMIT 30',
         [accountId]
       );
+      const bankAccounts = await db.all(
+        'SELECT * FROM bank_accounts WHERE account_id = $1 ORDER BY created_at ASC',
+        [accountId]
+      );
 
       const availableBalance = Number(wallet?.available_balance ?? 0);
       const refundBalance = Number(wallet?.refund_balance ?? 0);
@@ -186,6 +204,7 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
         refundBalance,
         withdrawableBalance: availableBalance + refundBalance,
         updatedAt: wallet?.updated_at == null ? null : Number(wallet.updated_at),
+        bankAccounts: bankAccounts.map(formatBankAccount),
         transactions: transactions.map(t => ({
           id: t.id,
           paymentId: t.payment_id,
@@ -202,18 +221,111 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
     }
   });
 
-  // POST /api/wallet/withdraw — Submit withdrawal request from availableBalance + refundBalance
+  // GET /api/bank-accounts — List saved bank accounts (max 2 per user/tutor)
+  router.get('/bank-accounts', auth.requireRole('user', 'tutor'), async (req, res, next) => {
+    try {
+      const rows = await db.all(
+        'SELECT * FROM bank_accounts WHERE account_id = $1 ORDER BY created_at ASC',
+        [req.account.id]
+      );
+      res.json(rows.map(formatBankAccount));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /api/bank-accounts — Add a bank account (max 2, defaults to verified = 0 "Chưa xác minh")
+  router.post('/bank-accounts', auth.requireRole('user', 'tutor'), async (req, res, next) => {
+    try {
+      const account = req.account;
+      const bankName = str(req.body?.bankName || 'Techcombank', 'Ngân hàng nhận', 2, 80);
+      const accountNo = str(req.body?.accountNo, 'Số tài khoản nhận', 6, 30);
+      const accountHolder = str(req.body?.accountHolder, 'Tên chủ tài khoản', 2, 100);
+      const now = Date.now();
+      const id = randomUUID();
+
+      const created = await db.withTransaction(async tx => {
+        const countRow = await tx.get(
+          'SELECT COUNT(*) AS cnt FROM bank_accounts WHERE account_id = $1',
+          [account.id]
+        );
+        if (Number(countRow?.cnt ?? 0) >= 2) {
+          fail(409, 'Chỉ được lưu tối đa 2 tài khoản ngân hàng trong hồ sơ.');
+        }
+        const dup = await tx.get(
+          'SELECT 1 AS ok FROM bank_accounts WHERE account_id = $1 AND account_no = $2',
+          [account.id, accountNo]
+        );
+        if (dup) {
+          fail(409, 'Số tài khoản ngân hàng này đã được lưu trong hồ sơ.');
+        }
+        await tx.run(
+          `INSERT INTO bank_accounts (id, account_id, bank_name, account_no, account_holder, verified, verified_at, created_at)
+           VALUES ($1, $2, $3, $4, $5, 0, NULL, $6)`,
+          [id, account.id, bankName, accountNo, accountHolder, now]
+        );
+        return tx.get('SELECT * FROM bank_accounts WHERE id = $1', [id]);
+      });
+
+      emitToUsers?.([account.id], 'wallet:updated', {});
+      res.status(201).json(formatBankAccount(created));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // DELETE /api/bank-accounts/:id — Remove own bank account unless referenced by pending withdrawal
+  router.delete('/bank-accounts/:id', auth.requireRole('user', 'tutor'), async (req, res, next) => {
+    try {
+      const account = req.account;
+      await db.withTransaction(async tx => {
+        const existing = await tx.get(
+          'SELECT * FROM bank_accounts WHERE id = $1 AND account_id = $2',
+          [req.params.id, account.id]
+        );
+        if (!existing) fail(404, 'Không tìm thấy tài khoản ngân hàng.');
+
+        const pendingWd = await tx.get(
+          "SELECT 1 AS ok FROM withdrawal_requests WHERE bank_account_id = $1 AND status = 'pending'",
+          [existing.id]
+        );
+        if (pendingWd) {
+          fail(409, 'Không thể xóa tài khoản ngân hàng đang có yêu cầu rút tiền chờ duyệt.');
+        }
+        await tx.run('DELETE FROM bank_accounts WHERE id = $1 AND account_id = $2', [existing.id, account.id]);
+      });
+
+      emitToUsers?.([account.id], 'wallet:updated', {});
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /api/wallet/withdraw — Submit withdrawal request using a saved bankAccountId
   router.post('/wallet/withdraw', auth.requireRole('user', 'tutor'), async (req, res, next) => {
     try {
       const account = req.account;
       const amount = num(req.body?.amount, 'Số tiền rút', 1000, 1_000_000_000, true);
-      const bankName = str(req.body?.bankName || 'Techcombank', 'Ngân hàng nhận', 2, 80);
-      const bankAccountNo = str(req.body?.bankAccountNo, 'Số tài khoản nhận', 6, 30);
-      const bankAccountHolder = str(req.body?.bankAccountHolder, 'Tên chủ tài khoản', 2, 100);
+      const bankAccountId = typeof req.body?.bankAccountId === 'string' ? req.body.bankAccountId.trim() : '';
+      if (!bankAccountId) {
+        fail(400, 'Vui lòng thêm/chọn tài khoản ngân hàng');
+      }
       const now = Date.now();
       const reqId = randomUUID();
 
       const created = await db.withTransaction(async tx => {
+        const bankAcc = await tx.get(
+          'SELECT * FROM bank_accounts WHERE id = $1 AND account_id = $2',
+          [bankAccountId, account.id]
+        );
+        if (!bankAcc) {
+          fail(400, 'Vui lòng thêm/chọn tài khoản ngân hàng');
+        }
+        const bankName = bankAcc.bank_name;
+        const bankAccountNo = bankAcc.account_no;
+        const bankAccountHolder = bankAcc.account_holder;
+
         const wallet = await tx.get(
           'SELECT available_balance, refund_balance, pending_withdrawal_balance FROM tutor_wallets WHERE tutor_id = $1',
           [account.id]
@@ -240,9 +352,9 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
 
         await tx.run(
           `INSERT INTO withdrawal_requests (
-            id, account_id, amount, bank_name, bank_account_no, bank_account_holder, status, created_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)`,
-          [reqId, account.id, amount, bankName, bankAccountNo, bankAccountHolder, now]
+            id, account_id, bank_account_id, amount, bank_name, bank_account_no, bank_account_holder, status, created_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8)`,
+          [reqId, account.id, bankAcc.id, amount, bankName, bankAccountNo, bankAccountHolder, now]
         );
 
         await tx.run(
@@ -447,6 +559,12 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
              VALUES ($1, $2, NULL, 'withdrawal_approved', $3, 0, $4, $5)`,
             [randomUUID(), w.account_id, -amount, note || `Đã chuyển khoản rút ${amount.toLocaleString('vi-VN')}đ`, now]
           );
+          if (w.bank_account_id) {
+            await tx.run(
+              'UPDATE bank_accounts SET verified = 1, verified_at = COALESCE(verified_at, $1) WHERE id = $2',
+              [now, w.bank_account_id]
+            );
+          }
         } else {
           await tx.run(
             `UPDATE tutor_wallets
