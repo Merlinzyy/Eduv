@@ -246,7 +246,7 @@ export function createDialogs(context) {
       ]);
       if (revision !== request) return;
       const saved = context.getFavorites().has(t.id);
-      const canChat = !t.resignPending && (!context.getAccount() || context.getAccount().role === 'user');
+      const canChat = !t.resignPending && (!context.getAccount() || ['user', 'admin'].includes(context.getAccount().role));
       const reviewsList = reviewData.reviews?.length
         ? reviewData.reviews.map(r => `<article class="history-item"><div><strong>${escape(r.reviewerName)}</strong><span class="rating">${icon('star')} ${r.rating}.0</span></div><small>${escape(r.classTitle)} · ${formatDate(r.createdAt)}</small>${r.comment ? `<p>${escape(r.comment)}</p>` : ''}</article>`).join('')
         : '<p class="loading">Chưa có đánh giá từ khóa học hoàn thành.</p>';

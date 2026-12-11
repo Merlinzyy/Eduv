@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { io as ioClient } from 'socket.io-client';
 import { createAppServer } from '../server/server.js';
 import { createStorageService } from '../server/services/storageService.js';
@@ -125,6 +126,8 @@ test('Phase 3: Real-time 2-way Socket.IO Chat, Presence, Nicknames, Read Receipt
   });
 
   const learnerDetail = await reqJson(baseUrl, `/api/conversations/${convId}`, { token: learnerToken });
+  assert.equal(learnerDetail.status, 200);
+  assert.equal(learnerDetail.data.learnerRole, 'user');
   assert.equal(learnerDetail.data.peerName, 'Cô Linh Toán 12');
   assert.equal(learnerDetail.data.peerRealName, 'Nguyễn Thảo Linh');
 
@@ -164,6 +167,88 @@ test('Phase 3: Real-time 2-way Socket.IO Chat, Presence, Nicknames, Read Receipt
   const spoofedRes = await uploadFile(mp4Bytes, 'spoofed.jpg', 'image/jpeg');
   assert.equal(spoofedRes.status, 400);
   assert.match(spoofedRes.data.error, /Không hỗ trợ gửi video/i);
+
+  await t.test('Admin contacts tutors through a separate private conversation with realtime replies', async () => {
+    const anonymousCreate = await reqJson(baseUrl, '/api/conversations', {
+      method: 'POST', body: { tutorId: 'linh' },
+    });
+    assert.equal(anonymousCreate.status, 401);
+    const tutorCreate = await reqJson(baseUrl, '/api/conversations', {
+      method: 'POST', token: tutorToken, body: { tutorId: 'linh' },
+    });
+    assert.equal(tutorCreate.status, 403);
+
+    const adminCreate = await reqJson(baseUrl, '/api/conversations', {
+      method: 'POST', token: adminToken, body: { tutorId: 'linh' },
+    });
+    assert.equal(adminCreate.status, 201);
+    const adminConvId = adminCreate.data.id;
+    assert.notEqual(adminConvId, convId);
+    const adminReopen = await reqJson(baseUrl, '/api/conversations', {
+      method: 'POST', token: adminToken, body: { tutorId: 'linh' },
+    });
+    assert.equal(adminReopen.status, 201);
+    assert.equal(adminReopen.data.id, adminConvId);
+
+    const adminSocket = await connectSocket(baseUrl, adminToken);
+    sockets.push(adminSocket);
+    const [tutorInboxEvent, adminMessage] = await Promise.all([
+      once(tutorSocket, 'inbox', { signal: AbortSignal.timeout(5000) }),
+      reqJson(baseUrl, `/api/conversations/${adminConvId}/messages`, {
+        method: 'POST', token: adminToken, body: { body: 'Chào cô Linh, admin cần trao đổi về hồ sơ.' },
+      }),
+    ]);
+    assert.equal(adminMessage.status, 201);
+    assert.equal(tutorInboxEvent[0].conversationId, adminConvId);
+    const tutorInbox = await reqJson(baseUrl, '/api/conversations', { token: tutorToken });
+    const adminThread = tutorInbox.data.conversations.find(c => c.id === adminConvId);
+    assert.equal(adminThread.peerId, adminLogin.data.id);
+    assert.equal(adminThread.learnerRole, 'admin');
+    assert.equal(adminThread.unreadCount, 1);
+
+    const [adminInboxEvent, tutorReply] = await Promise.all([
+      once(adminSocket, 'inbox', { signal: AbortSignal.timeout(5000) }),
+      reqJson(baseUrl, `/api/conversations/${adminConvId}/messages`, {
+        method: 'POST', token: tutorToken, body: { body: 'Chào admin, tôi sẵn sàng trao đổi.' },
+      }),
+    ]);
+    assert.equal(tutorReply.status, 201);
+    assert.equal(adminInboxEvent[0].conversationId, adminConvId);
+    const adminInbox = await reqJson(baseUrl, '/api/conversations', { token: adminToken });
+    assert.equal(adminInbox.data.conversations.find(c => c.id === adminConvId).unreadCount, 1);
+
+    const adminDetail = await reqJson(baseUrl, `/api/conversations/${adminConvId}`, { token: adminToken });
+    assert.equal(adminDetail.status, 200);
+    assert.equal(adminDetail.data.peerRealName, 'Nguyễn Thảo Linh');
+    assert.equal(adminDetail.data.learnerRole, 'admin');
+    assert.equal(adminDetail.data.messages.length, 2);
+    const adminRead = await reqJson(baseUrl, `/api/conversations/${adminConvId}/read`, {
+      method: 'PUT', token: adminToken,
+    });
+    assert.equal(adminRead.status, 200);
+    assert.equal(adminRead.data.updated, 1);
+
+    const adminUpload = new FormData();
+    adminUpload.append('file', new Blob([pdfBytes], { type: 'application/pdf' }), 'ho-so.pdf');
+    const uploadResponse = await fetch(`${baseUrl}/api/conversations/${adminConvId}/upload`, {
+      method: 'POST', headers: { Authorization: `Bearer ${adminToken}` }, body: adminUpload,
+    });
+    assert.equal(uploadResponse.status, 201);
+    const uploaded = await uploadResponse.json();
+    const tutorSignedUrl = await reqJson(baseUrl, `/api/conversations/${adminConvId}/attachments/${uploaded.id}/signed-url`, { token: tutorToken });
+    assert.equal(tutorSignedUrl.status, 200);
+
+    const learnerAccess = await reqJson(baseUrl, `/api/conversations/${adminConvId}`, { token: learnerToken });
+    assert.equal(learnerAccess.status, 404);
+    const learnerSend = await reqJson(baseUrl, `/api/conversations/${adminConvId}/messages`, {
+      method: 'POST', token: learnerToken, body: { body: 'Không được phép gửi' },
+    });
+    assert.equal(learnerSend.status, 404);
+    const learnerSignedUrl = await reqJson(baseUrl, `/api/conversations/${adminConvId}/attachments/${uploaded.id}/signed-url`, { token: learnerToken });
+    assert.equal(learnerSignedUrl.status, 404);
+    const adminAccess = await reqJson(baseUrl, `/api/conversations/${convId}`, { token: adminToken });
+    assert.equal(adminAccess.status, 404);
+  });
 
   // Resign pending -> readonly (listing visible with resignPending = true); Resign approved -> hidden
   const resignReq = await reqJson(baseUrl, '/api/requests', {
