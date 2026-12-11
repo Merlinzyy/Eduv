@@ -196,4 +196,4 @@
 - [Phiên #01 — 2026-12-08 13:37 — Triển khai đầy đủ 5 yêu cầu YoTutor + Chat 2 chiều + VNPay Sandbox & Escrow](<Phiên #01/report#01.md>)
 - [Phiên #02 — 2026-12-08 19:55 — Virtual Supabase, Techcombank Demo + OCR, Ví & Rút tiền, Siết Resign](<Phiên #02/report#02.md>)
 - [Phiên #03 — 2026-12-09 14:38 — Ép Supabase duy nhất, Test trên Supabase Cloud, Quản lý TK Ngân hàng](<Phiên #03/report#03.md>)
-- [Phiên #04 — 2026-12-11 15:42 — Sửa Nested cards #search-form, Quy trình Techcombank Demo, Rút tối thiểu 50k gia sư (Test blocked 28P01)](<Phiên #04/report#04.md>)
+- [Phiên #04 — 2026-12-11 16:19 — Sửa UI Impeccable + mobile header, Quy trình Techcombank 4 bước, Rút 50k gia sư, Merge origin/main (5/5 vòng offline 6/6 PASS; npm test blocked 28P01, chưa push)](<Phiên #04/report#04.md>)
