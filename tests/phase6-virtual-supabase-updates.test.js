@@ -1,3 +1,4 @@
+import { completeAttendance } from './attendance-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -68,12 +69,12 @@ test('Phase 6: Supabase Private Signed URLs, Multi-File Upload (10 max, <10MB), 
   const cls1 = await reqJson(baseUrl, '/api/classes', {
     method: 'POST',
     token: tutor.data.token,
-    body: { conversationId: conv1.data.id, title: 'Lớp A', subject: 'Toán', totalSessions: 4, agreedHourlyRate: 200000 },
+    body: { conversationId: conv1.data.id, title: 'Lớp A', subject: 'Toán', policyAccepted: true, totalSessions: 4, agreedHourlyRate: 200000 },
   });
   const cls2 = await reqJson(baseUrl, '/api/classes', {
     method: 'POST',
     token: tutor.data.token,
-    body: { conversationId: conv2.data.id, title: 'Lớp B', subject: 'Vật lý', totalSessions: 5, agreedHourlyRate: 200000 },
+    body: { conversationId: conv2.data.id, title: 'Lớp B', subject: 'Vật lý', policyAccepted: true, totalSessions: 5, agreedHourlyRate: 200000 },
   });
   assert.equal(cls1.status, 201);
   assert.equal(cls2.status, 201);
@@ -82,7 +83,7 @@ test('Phase 6: Supabase Private Signed URLs, Multi-File Upload (10 max, <10MB), 
   const dupCls1 = await reqJson(baseUrl, '/api/classes', {
     method: 'POST',
     token: tutor.data.token,
-    body: { conversationId: conv1.data.id, title: 'Lớp A2', subject: 'Toán', totalSessions: 4, agreedHourlyRate: 200000 },
+    body: { conversationId: conv1.data.id, title: 'Lớp A2', subject: 'Toán', policyAccepted: true, totalSessions: 4, agreedHourlyRate: 200000 },
   });
   assert.equal(dupCls1.status, 409);
 
@@ -157,7 +158,7 @@ test('Phase 6: Supabase Private Signed URLs, Multi-File Upload (10 max, <10MB), 
   assert.equal(legacyVirtualRes.status, 404);
 
   // 4. Techcombank OCR with multipart receipt image + OCR text
-  await reqJson(baseUrl, `/api/classes/${cls1.data.id}/confirm`, { method: 'POST', token: learner1.data.token });
+  await reqJson(baseUrl, `/api/classes/${cls1.data.id}/confirm`, { method: 'POST', token: learner1.data.token, body: { policyAccepted: true } });
   const pay1 = await reqJson(baseUrl, '/api/payments/create', {
     method: 'POST',
     token: learner1.data.token,
@@ -177,6 +178,7 @@ test('Phase 6: Supabase Private Signed URLs, Multi-File Upload (10 max, <10MB), 
   assert.ok(ocrData.payment.receiptPath);
 
   // Complete cls1, cancel pending cls2, withdraw tutor balance, then resign -> searchable inactive tutor!
+  await completeAttendance(baseUrl, cls1.data.id, tutor.data.token, learner1.data.token);
   await reqJson(baseUrl, `/api/classes/${cls1.data.id}/complete`, { method: 'POST', token: learner1.data.token });
   await reqJson(baseUrl, `/api/classes/${cls1.data.id}/complete`, { method: 'POST', token: tutor.data.token });
   await reqJson(baseUrl, `/api/classes/${cls2.data.id}/cancel`, { method: 'POST', token: tutor.data.token, body: { reason: 'Dừng lớp B' } });

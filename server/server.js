@@ -76,6 +76,7 @@ export async function createAppServer(options = {}) {
     emitToRole,
     emitToConversation,
     emitAll,
+    closeTasks: [],
   };
 
   app.use('/api', createAuthRouter(ctx));
@@ -85,7 +86,7 @@ export async function createAppServer(options = {}) {
   app.get('/api/health', async (_req, res) => {
     try {
       await db.get('SELECT 1 AS ok');
-      res.json({ ok: true, db: 'supabase-postgres', schema: db.schema, storage: 'supabase' });
+      res.json({ ok: true, db: 'supabase-postgres', schema: db.schema, storage: 'supabase', features: { attendance: Boolean(ctx.attendanceEnabled) } });
     } catch {
       res.status(503).json({ ok: false });
     }
@@ -96,7 +97,7 @@ export async function createAppServer(options = {}) {
   }
 
   app.use('/api', (_req, _res, next) => {
-    next(new HttpError(404, 'Không tìm thấy yêu cầu.'));
+    next(new HttpError(404, 'Không tìm thấy yêu cầu.', { code: 'API_ROUTE_NOT_FOUND' }));
   });
 
   const publicDir = resolve(projectRoot, 'public');
@@ -141,6 +142,7 @@ export async function createAppServer(options = {}) {
     env,
     ctx,
     async close() {
+      for (const cleanup of ctx.closeTasks) await cleanup();
       await new Promise(resolveClose => io.close(resolveClose));
       if (httpServer.listening) {
         await new Promise(resolveClose => httpServer.close(resolveClose));

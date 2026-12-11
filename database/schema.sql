@@ -155,6 +155,95 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS ocr_result TEXT;
 CREATE INDEX IF NOT EXISTS payments_by_tutor ON payments (tutor_id, status);
 CREATE INDEX IF NOT EXISTS payments_by_payer ON payments (payer_user_id, created_at DESC);
 
+-- Attendance v1: existing classes retain their original financial policy until both parties opt in.
+ALTER TABLE teaching_confirmations ADD COLUMN IF NOT EXISTS attendance_policy_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE teaching_confirmations ADD COLUMN IF NOT EXISTS tutor_policy_accepted_at BIGINT;
+ALTER TABLE teaching_confirmations ADD COLUMN IF NOT EXISTS learner_policy_accepted_at BIGINT;
+ALTER TABLE teaching_confirmations ADD COLUMN IF NOT EXISTS dispute_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_status_check;
+ALTER TABLE payments ADD CONSTRAINT payments_status_check CHECK (status IN ('pending', 'held_in_escrow', 'released', 'refunded', 'partially_refunded', 'failed'));
+
+CREATE TABLE IF NOT EXISTS course_sessions (
+  id TEXT PRIMARY KEY,
+  class_id TEXT NOT NULL REFERENCES teaching_confirmations(id),
+  session_number INTEGER NOT NULL CHECK (session_number > 0),
+  unit_price INTEGER NOT NULL CHECK (unit_price > 0),
+  starts_at BIGINT,
+  ends_at BIGINT,
+  mode TEXT NOT NULL DEFAULT 'online' CHECK (mode IN ('online', 'offline')),
+  schedule_version INTEGER NOT NULL DEFAULT 0,
+  proposed_schedule TEXT,
+  proposed_by TEXT REFERENCES accounts(id),
+  admin_outcome TEXT CHECK (admin_outcome IN ('confirmed', 'not_held')),
+  issue_reason TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL,
+  UNIQUE (class_id, session_number),
+  CHECK (ends_at IS NULL OR ends_at > starts_at)
+);
+CREATE INDEX IF NOT EXISTS course_sessions_by_class ON course_sessions(class_id, session_number);
+CREATE TABLE IF NOT EXISTS session_attestations (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES course_sessions(id),
+  schedule_version INTEGER NOT NULL,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  outcome TEXT NOT NULL CHECK (outcome IN ('completed', 'not_held', 'issue')),
+  reason TEXT NOT NULL DEFAULT '',
+  evidence_ids TEXT NOT NULL DEFAULT '[]',
+  created_at BIGINT NOT NULL,
+  UNIQUE (session_id, schedule_version, account_id)
+);
+CREATE TABLE IF NOT EXISTS attendance_events (
+  id TEXT PRIMARY KEY,
+  class_id TEXT NOT NULL REFERENCES teaching_confirmations(id),
+  session_id TEXT REFERENCES course_sessions(id),
+  actor_id TEXT REFERENCES accounts(id),
+  event_type TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attendance_events_by_class ON attendance_events(class_id, created_at);
+CREATE TABLE IF NOT EXISTS course_disputes (
+  id TEXT PRIMARY KEY,
+  class_id TEXT NOT NULL REFERENCES teaching_confirmations(id),
+  requested_by TEXT REFERENCES accounts(id),
+  reason TEXT NOT NULL,
+  session_ids TEXT NOT NULL DEFAULT '[]',
+  evidence_ids TEXT NOT NULL DEFAULT '[]',
+  snapshot TEXT NOT NULL,
+  created_at BIGINT NOT NULL,
+  resolved_at BIGINT,
+  resolution_note TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS course_disputes_one_open ON course_disputes(class_id) WHERE resolved_at IS NULL;
+ALTER TABLE course_disputes ALTER COLUMN requested_by DROP NOT NULL;
+CREATE TABLE IF NOT EXISTS dispute_responses (
+  id TEXT PRIMARY KEY,
+  dispute_id TEXT NOT NULL REFERENCES course_disputes(id),
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  body TEXT NOT NULL,
+  evidence_ids TEXT NOT NULL DEFAULT '[]',
+  created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payment_settlements (
+  id TEXT PRIMARY KEY,
+  payment_id TEXT NOT NULL UNIQUE REFERENCES payments(id),
+  actor_id TEXT NOT NULL REFERENCES accounts(id),
+  recognized_amount INTEGER NOT NULL CHECK (recognized_amount >= 0),
+  tutor_amount INTEGER NOT NULL CHECK (tutor_amount >= 0),
+  refund_amount INTEGER NOT NULL CHECK (refund_amount >= 0),
+  fee_amount INTEGER NOT NULL CHECK (fee_amount >= 0),
+  note TEXT NOT NULL,
+  basis TEXT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attendance_notifications (
+  session_id TEXT NOT NULL REFERENCES course_sessions(id),
+  schedule_version INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('reminder', 'overdue')),
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY(session_id, schedule_version, kind)
+);
+
 CREATE TABLE IF NOT EXISTS tutor_wallets (
   tutor_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
   available_balance INTEGER NOT NULL DEFAULT 0 CHECK (available_balance >= 0),
