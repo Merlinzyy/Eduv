@@ -190,6 +190,13 @@ test('Phase 6: Supabase Private Signed URLs, Multi-File Upload (10 max, <10MB), 
   assert.equal(bankAcc.status, 201);
   assert.equal(bankAcc.data.verified, false);
 
+  const minBlockedWd = await reqJson(baseUrl, '/api/wallet/withdraw', {
+    method: 'POST',
+    token: tutor.data.token,
+    body: { amount: 10000, bankAccountId: bankAcc.data.id },
+  });
+  assert.equal(minBlockedWd.status, 400);
+
   const wdRes = await reqJson(baseUrl, '/api/wallet/withdraw', {
     method: 'POST',
     token: tutor.data.token,

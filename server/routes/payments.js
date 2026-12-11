@@ -61,6 +61,30 @@ function formatWithdrawal(row) {
   };
 }
 
+/**
+ * Validates withdrawal amount against role-based minimum rules and available balance.
+ * Tutors require >= 50,000đ unless draining their entire remaining balance (< 50,000đ) to 0đ.
+ * Learners require >= 1,000đ unless draining their entire remaining balance (< 1,000đ) to 0đ.
+ */
+export function validateWithdrawalAmount({ role, amount, withdrawable }) {
+  const parsed = num(amount, 'Số tiền rút', 1, 1_000_000_000, true);
+  if (parsed > withdrawable) {
+    fail(400, `Số dư có thể rút không đủ (hiện có ${withdrawable.toLocaleString('vi-VN')}đ).`);
+  }
+  if (role === 'tutor') {
+    const isFullSmallBalance = withdrawable < 50_000 && parsed === withdrawable;
+    if (parsed < 50_000 && !isFullSmallBalance) {
+      fail(400, 'Gia sư cần rút tối thiểu 50.000đ (hoặc rút toàn bộ số dư nếu ví dưới 50.000đ).');
+    }
+  } else {
+    const isFullSmallBalance = withdrawable < 1_000 && parsed === withdrawable;
+    if (parsed < 1_000 && !isFullSmallBalance) {
+      fail(400, 'Số tiền rút tối thiểu là 1.000đ (hoặc rút toàn bộ số dư nếu dưới 1.000đ).');
+    }
+  }
+  return parsed;
+}
+
 export function createPaymentsRouter({ db, env, auth, paymentService, storageService, emitToUsers, emitToConversation, emitToRole, emitAll }) {
   const router = express.Router();
   const receiptUpload = multer({
@@ -306,7 +330,7 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
   router.post('/wallet/withdraw', auth.requireRole('user', 'tutor'), async (req, res, next) => {
     try {
       const account = req.account;
-      const amount = num(req.body?.amount, 'Số tiền rút', 1000, 1_000_000_000, true);
+      const parsedAmount = num(req.body?.amount, 'Số tiền rút', 1, 1_000_000_000, true);
       const bankAccountId = typeof req.body?.bankAccountId === 'string' ? req.body.bankAccountId.trim() : '';
       if (!bankAccountId) {
         fail(400, 'Vui lòng thêm/chọn tài khoản ngân hàng');
@@ -333,9 +357,7 @@ export function createPaymentsRouter({ db, env, auth, paymentService, storageSer
         const avail = Number(wallet?.available_balance ?? 0);
         const refund = Number(wallet?.refund_balance ?? 0);
         const withdrawable = avail + refund;
-        if (amount > withdrawable) {
-          fail(400, `Số dư có thể rút không đủ (hiện có ${withdrawable.toLocaleString('vi-VN')}đ).`);
-        }
+        const amount = validateWithdrawalAmount({ role: account.role, amount: parsedAmount, withdrawable });
 
         const takeFromAvailable = Math.min(avail, amount);
         const takeFromRefund = amount - takeFromAvailable;
