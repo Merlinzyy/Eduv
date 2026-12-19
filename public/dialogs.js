@@ -147,11 +147,15 @@ export function createDialogs(context) {
           <div class="full"><dt>Nội dung chuyển khoản (Bắt buộc)</dt><dd><strong>${escape(bankInfo.transferContent)}</strong></dd></div>
         </dl>
       </div>
-      <div class="notice">
-        <strong>${icon('sparkles')} Phương thức xác minh (Demo):</strong>
-        <span>Hệ thống sử dụng OCR đọc số tiền, nội dung chuyển khoản (mã đơn <code>${escape(bankInfo.transferContent)}</code>), tài khoản nhận ${escape(bankInfo.bankName)} và đối chiếu tự động với tài khoản ngân hàng được kết nối.</span>
+      <div class="detail-copy">
+        <h3>${icon('sparkles')} Quy trình xử lý thanh toán &amp; xác minh (Demo)</h3>
+        <ol class="process-steps">
+          <li><strong>Bước 1 — Khởi tạo giao dịch:</strong> Hệ thống tạo mã đơn duy nhất <code>${escape(bankInfo.transferContent)}</code> gắn với khóa học và số tiền <strong>${money(bankInfo.amount)}</strong>.</li>
+          <li><strong>Bước 2 — Chuyển khoản ${escape(bankInfo.bankName)}:</strong> Học viên quét VietQR hoặc chuyển khoản thủ công đúng số tiền và nội dung mã đơn <code>${escape(bankInfo.transferContent)}</code>.</li>
+          <li><strong>Bước 3 — Trích xuất OCR &amp; đối chiếu tự động:</strong> Hệ thống dùng OCR đọc số tiền, mã đơn, tài khoản nhận ${escape(bankInfo.bankName)} trên chứng từ giao dịch và đối chiếu tự động với tài khoản ngân hàng được kết nối.</li>
+          <li><strong>Bước 4 — Giữ tiền Escrow &amp; kích hoạt lớp học:</strong> Sau khi đối chiếu hợp lệ, lớp học được kích hoạt ngay; tiền được giữ an toàn trong Escrow (phí sàn ${feePct}% là ${money(payment.platformFee)}, gia sư nhận ${money(payment.tutorNetAmount)} khi hoàn thành khóa học).</li>
+        </ol>
       </div>
-      <p class="notice">${icon('shield')} Tiền được giữ an toàn (Escrow). Phí sàn ${feePct}% (${money(payment.platformFee)}), gia sư thực nhận ${money(payment.tutorNetAmount)} khi cả 2 xác nhận hoàn thành.</p>
       <form class="form" data-form="verify-ocr" data-order-code="${escape(payment.orderCode)}">
         ${error}
         <div class="form-actions">
@@ -222,10 +226,22 @@ export function createDialogs(context) {
         ${addBankFormHtml}
         <form class="form" data-form="withdraw">
           <h3>Gửi yêu cầu rút tiền (Có thể rút: ${money(w.withdrawableBalance)})</h3>
-          <div class="form-grid">
-            ${field('Số tiền rút (đ)', input('amount', w.withdrawableBalance > 0 ? w.withdrawableBalance : '', `type="number" min="1000" max="${Math.max(1000, w.withdrawableBalance)}" required`))}
+          ${(() => {
+            const isTutor = me.role === 'tutor';
+            const minWithdraw = !isTutor
+              ? (w.withdrawableBalance > 0 && w.withdrawableBalance < 1000 ? w.withdrawableBalance : 1000)
+              : (w.withdrawableBalance > 0 && w.withdrawableBalance < 50000 ? w.withdrawableBalance : 50000);
+            const maxWithdraw = Math.max(minWithdraw, w.withdrawableBalance);
+            const hint = isTutor
+              ? (w.withdrawableBalance > 0 && w.withdrawableBalance < 50000
+                  ? `<p class="notice">${icon('info')} Ví gia sư dưới 50.000đ: bạn được phép rút toàn bộ ${money(w.withdrawableBalance)} để đưa số dư về 0đ.</p>`
+                  : `<p class="loading">Hạn mức rút tối thiểu cho gia sư: 50.000đ (không áp dụng cho học viên).</p>`)
+              : '';
+            return `${hint}<div class="form-grid">
+            ${field('Số tiền rút (đ)', input('amount', w.withdrawableBalance > 0 ? w.withdrawableBalance : '', `type="number" min="${minWithdraw}" max="${maxWithdraw}" required`))}
             ${field('Chọn tài khoản ngân hàng nhận', `<select name="bankAccountId" required ${bankAccounts.length === 0 ? 'disabled' : ''}>${bankAccounts.length ? bankSelectOptions : '<option value="">Vui lòng thêm tài khoản ngân hàng trước</option>'}</select>`)}
-          </div>
+          </div>`;
+          })()}
           ${error}
           <div class="form-actions"><button type="submit" class="button button-primary" ${w.withdrawableBalance <= 0 || bankAccounts.length === 0 ? 'disabled' : ''}>Gửi yêu cầu rút tiền</button></div>
         </form>
