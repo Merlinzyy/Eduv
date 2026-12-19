@@ -70,7 +70,7 @@ export function createMap(element, tileUrl, center) {
   let needsFit = true;
 
   function showTutors(tutors, area) {
-    const fingerprint = JSON.stringify([area?.kind, area?.lat, area?.lng, tutors.map(tutor => [tutor.id, tutor.lat, tutor.lng, tutor.name, tutor.rate])]);
+    const fingerprint = JSON.stringify([area?.kind, area?.lat, area?.lng, tutors.map(tutor => [tutor.id, tutor.lat, tutor.lng, tutor.name, tutor.district, tutor.rate])]);
     if (fingerprint === previous) return;
     previous = fingerprint;
     markers.clearLayers();

@@ -55,6 +55,21 @@ test('Phase 4: Class Creation -> Confirm -> Techcombank OCR (7.2% Fee) -> Escrow
   const tutorToken = tutorLogin.data.token;
   const adminToken = adminLogin.data.token;
 
+  const adminConversation = await reqJson(baseUrl, '/api/conversations', {
+    method: 'POST', token: adminToken, body: { tutorId: 'linh' },
+  });
+  assert.equal(adminConversation.status, 201);
+  const adminClassProposal = await reqJson(baseUrl, '/api/classes', {
+    method: 'POST', token: tutorToken,
+    body: {
+      conversationId: adminConversation.data.id,
+      title: 'Lớp học với admin', subject: 'Toán', policyAccepted: true,
+      totalSessions: 8, agreedHourlyRate: 180000,
+    },
+  });
+  assert.equal(adminClassProposal.status, 403);
+  assert.match(adminClassProposal.data.error, /quản trị viên/);
+
   const initialListing = await reqJson(baseUrl, '/api/listings/linh');
   const initialStudents = initialListing.data.students;
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
-import { fail, listingSelect, str } from '../utils/helpers.js';
+import { accountSelect, fail, listingSelect, str } from '../utils/helpers.js';
 import { getAttendance } from '../services/attendanceService.js';
 import { MAX_FILE_BYTES } from '../services/storageService.js';
 
@@ -10,6 +10,7 @@ const URL_REGEX = /https?:\/\/[^\s<>"{}|\\^`[\]]+/i;
 export const conversationSelect = `
   SELECT c.*,
     learner.name AS learner_name,
+    learner.role AS learner_role,
     learner.last_seen_at AS learner_last_seen_at,
     tutor.name AS tutor_name,
     tutor.last_seen_at AS tutor_last_seen_at,
@@ -26,7 +27,7 @@ export const conversationSelect = `
       ELSE 'open'
     END AS mode
   FROM conversations c
-  JOIN accounts learner ON learner.id = c.learner_id
+  JOIN (${accountSelect}) learner ON learner.id = c.learner_id
   JOIN accounts tutor ON tutor.id = c.tutor_id
   LEFT JOIN tutors t ON t.account_id = c.tutor_id
   LEFT JOIN listings l ON l.account_id = c.tutor_id
@@ -128,6 +129,7 @@ export function createChatRouter({ db, env, auth, presence, storageService, emit
       id: row.id,
       mode: row.mode,
       learner: isLearner,
+      learnerRole: row.learner_role,
       peerId,
       peerRealName,
       peerNickname: nickRow?.nickname || null,
@@ -150,7 +152,7 @@ export function createChatRouter({ db, env, auth, presence, storageService, emit
     };
   }
 
-  // GET /api/conversations — Inbox list for both Learner & Tutor
+  // GET /api/conversations — Inbox list for Learner, Admin & Tutor
   router.get('/conversations', auth.requireAuth, async (req, res, next) => {
     try {
       const account = req.account;
@@ -171,8 +173,8 @@ export function createChatRouter({ db, env, auth, presence, storageService, emit
     }
   });
 
-  // POST /api/conversations — Learner starts or opens conversation with visible tutor
-  router.post('/conversations', auth.requireRole('user'), async (req, res, next) => {
+  // POST /api/conversations — Learner or Admin starts or opens conversation with visible tutor
+  router.post('/conversations', auth.requireRole('user', 'admin'), async (req, res, next) => {
     try {
       const account = req.account;
       const { tutorId } = req.body ?? {};

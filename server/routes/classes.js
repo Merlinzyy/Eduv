@@ -115,6 +115,7 @@ export function createClassesRouter(ctx) {
         );
         if (!conv || conv.mode === 'hidden') fail(404, 'Cuộc trò chuyện không tồn tại.');
         if (conv.mode === 'readonly') fail(409, 'Bạn đang chờ duyệt ngừng dạy, không thể tạo lớp học mới.');
+        if (conv.learner_role === 'admin') fail(403, 'Không thể tạo lớp học trong cuộc trò chuyện với quản trị viên.');
 
         // Only prevent duplicate open class within the SAME conversation (1 learner), never across different learners
         const openClass = await tx.get(

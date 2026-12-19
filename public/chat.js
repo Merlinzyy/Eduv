@@ -18,12 +18,15 @@ export function createChatController(context) {
   let unavailable = [];
   let totalUnread = 0;
   let currentDetail = null;
+  let inboxError = '';
+  let conversationError = '';
   let showClassForm = false;
   let showNicknameForm = false;
   let showReviewForm = false;
   let typingPeer = false;
   let typingTimer = null;
   let loadSeq = 0;
+  let inboxSeq = 0;
 
   function updateBadge() {
     const badge = document.getElementById('inbox-badge');
@@ -119,6 +122,12 @@ export function createChatController(context) {
     unavailable = [];
     totalUnread = 0;
     currentDetail = null;
+    activeChatId = '';
+    noticeChatId = '';
+    inboxError = '';
+    conversationError = '';
+    loadSeq++;
+    inboxSeq++;
     isOpen = false;
     isMinimized = false;
     updateBadge();
@@ -126,51 +135,76 @@ export function createChatController(context) {
   }
 
   async function refreshInboxOnly() {
-    if (!context.getAccount()) return;
-    const res = await api('/conversations');
-    conversations = res.conversations || [];
-    unavailable = res.unavailable || [];
-    totalUnread = Number(res.totalUnread || 0);
-    updateBadge();
+    const accountId = context.getAccount()?.id;
+    if (!accountId) return;
+    const seq = ++inboxSeq;
+    const isCurrent = () => seq === inboxSeq && accountId === context.getAccount()?.id;
+    try {
+      const res = await api('/conversations');
+      if (!isCurrent()) return;
+      inboxError = '';
+      conversations = res.conversations || [];
+      unavailable = res.unavailable || [];
+      totalUnread = Number(res.totalUnread || 0);
+      updateBadge();
 
-    if (activeChatId && !conversations.some(c => c.id === activeChatId)) {
-      if (unavailable.some(u => u.id === activeChatId)) noticeChatId = activeChatId;
-      activeChatId = '';
-      currentDetail = null;
+      if (activeChatId && !conversations.some(c => c.id === activeChatId)) {
+        if (unavailable.some(u => u.id === activeChatId)) noticeChatId = activeChatId;
+        activeChatId = '';
+        currentDetail = null;
+        conversationError = '';
+      }
+      if (!activeChatId && !noticeChatId && conversations.length) {
+        activeChatId = conversations[0].id;
+      }
+    } catch (err) {
+      if (!isCurrent()) return;
+      inboxError = err.message;
+      throw err;
+    } finally {
+      if (isCurrent() && isOpen) renderWidget();
     }
-    if (!activeChatId && !noticeChatId && conversations.length) {
-      activeChatId = conversations[0].id;
-    }
-    if (isOpen) renderWidget();
   }
 
   async function loadConversation(id, { markRead = true } = {}) {
     if (!id) return;
     const seq = ++loadSeq;
+    const accountId = context.getAccount()?.id;
+    const isCurrent = () => seq === loadSeq && id === activeChatId && accountId === context.getAccount()?.id;
+    conversationError = '';
+    if (isOpen) renderWidget();
     try {
       const detail = await api(`/conversations/${encodeURIComponent(id)}`);
-      if (seq !== loadSeq) return;
+      if (!isCurrent()) return;
       currentDetail = detail;
       socket?.emit('conversation:join', { conversationId: id });
+      if (isOpen) renderWidget(true);
       if (markRead && detail.unreadCount > 0 && !isMinimized) {
-        await api(`/conversations/${encodeURIComponent(id)}/read`, {}, 'PUT');
-        detail.unreadCount = 0;
-        const convItem = conversations.find(c => c.id === id);
-        if (convItem) {
-          totalUnread = Math.max(0, totalUnread - convItem.unreadCount);
-          convItem.unreadCount = 0;
-          updateBadge();
+        try {
+          await api(`/conversations/${encodeURIComponent(id)}/read`, {}, 'PUT');
+          if (!isCurrent()) return;
+          detail.unreadCount = 0;
+          const convItem = conversations.find(c => c.id === id);
+          if (convItem) {
+            totalUnread = Math.max(0, totalUnread - convItem.unreadCount);
+            convItem.unreadCount = 0;
+            updateBadge();
+          }
+        } catch (err) {
+          if (isCurrent()) context.toast(err.message);
         }
       }
-      if (isOpen) renderWidget(true);
+      if (isCurrent() && isOpen) renderWidget(true);
     } catch (err) {
+      if (!isCurrent()) return;
       if (err.status === 404) {
         noticeChatId = id;
         activeChatId = '';
         currentDetail = null;
         await refreshInboxOnly();
       } else {
-        context.toast(err.message);
+        conversationError = err.message;
+        if (isOpen) renderWidget();
       }
     }
   }
@@ -185,12 +219,17 @@ export function createChatController(context) {
     showClassForm = false;
     showNicknameForm = false;
     showReviewForm = false;
+    conversationError = '';
     if (convId) {
       activeChatId = convId;
       noticeChatId = '';
     }
     renderWidget();
-    await refreshInboxOnly();
+    try {
+      await refreshInboxOnly();
+    } catch {
+      return;
+    }
     if (activeChatId) {
       await loadConversation(activeChatId, { markRead: true });
     }
@@ -206,6 +245,7 @@ export function createChatController(context) {
   }
 
   function renderClassBanner(detail) {
+    if (detail.learnerRole === 'admin') return '';
     const classes = detail.classes || [];
     const activeOrPending = classes.find(c => ['pending', 'awaiting_payment', 'active'].includes(c.status));
     const latestCompleted = classes.find(c => c.status === 'completed');
@@ -340,7 +380,8 @@ export function createChatController(context) {
     const draftText = existingInput ? existingInput.value : '';
     const hadInputFocus = existingInput && document.activeElement === existingInput;
 
-    const sidebarHtml = `${conversations.map(c => {
+    const retryInbox = '<button type="button" class="button button-quiet" data-chat-action="retry-inbox">Thử lại</button>';
+    const sidebarHtml = `${inboxError ? `<p class="notice warn" role="alert">Không thể tải danh sách hội thoại.</p>${retryInbox}` : ''}${conversations.map(c => {
       const current = c.id === activeChatId;
       return `<button type="button" class="chat-row ${current ? 'current' : ''}" data-chat-action="open-conv" data-id="${escape(c.id)}" title="${escape(c.peerName)}">
         <span class="avatar-wrap">${avatar(c.peerName, c.portrait)}<span class="presence-dot ${c.peerOnline ? 'online' : 'offline'}" title="${c.peerOnline ? 'Đang hoạt động' : 'Ngoại tuyến'}"></span></span>
@@ -350,10 +391,14 @@ export function createChatController(context) {
         </span>
         ${c.unreadCount > 0 ? `<span class="chat-unread-pill">${c.unreadCount}</span>` : ''}
       </button>`;
-    }).join('')}${unavailable.map(u => `<button type="button" class="chat-tombstone" data-chat-action="unavailable" data-id="${escape(u.id)}">${icon('warning')}<span>${escape(u.message)}</span></button>`).join('')}${!conversations.length && !unavailable.length ? '<p class="loading">Chưa có hội thoại</p>' : ''}`;
+    }).join('')}${unavailable.map(u => `<button type="button" class="chat-tombstone" data-chat-action="unavailable" data-id="${escape(u.id)}">${icon('warning')}<span>${escape(u.message)}</span></button>`).join('')}${!inboxError && !conversations.length && !unavailable.length ? '<p class="loading">Chưa có hội thoại</p>' : ''}`;
 
     let mainHtml = '';
-    if (!activeChatId) {
+    if (inboxError && (!currentDetail || currentDetail.id !== activeChatId)) {
+      mainHtml = emptyState('warning', 'Không thể tải hộp thư', inboxError, retryInbox);
+    } else if (conversationError) {
+      mainHtml = emptyState('warning', 'Không thể tải cuộc trò chuyện', conversationError, '<button type="button" class="button button-quiet" data-chat-action="retry-conversation">Thử lại</button>');
+    } else if (!activeChatId) {
       mainHtml = noticeChatId
         ? emptyState('warning', 'Gia sư không tồn tại', 'Cuộc trò chuyện này đã bị ẩn do gia sư ngừng hoạt động.')
         : emptyState('messages', 'Hộp thư EduV', 'Chọn một cuộc hội thoại bên trái hoặc nhắn tin từ hồ sơ gia sư.');
@@ -506,6 +551,11 @@ export function createChatController(context) {
       if (action === 'close') { isOpen = false; renderWidget(); }
       if (action === 'minimize') { isMinimized = true; renderWidget(); }
       if (action === 'restore') { isMinimized = false; renderWidget(true); if (activeChatId) loadConversation(activeChatId, { markRead: true }); }
+      if (action === 'retry-inbox') {
+        await refreshInboxOnly();
+        if (activeChatId) await loadConversation(activeChatId, { markRead: true });
+      }
+      if (action === 'retry-conversation') await loadConversation(activeChatId, { markRead: true });
       if (action === 'open-conv') {
         activeChatId = id;
         noticeChatId = '';

@@ -1,4 +1,5 @@
-import { api, areaKey, avatar, controlSelector, emptyState, escape, fold, hydrateIcons, icon, modes, money } from './ui.js';
+import { selectTutors } from './catalog.js';
+import { api, avatar, controlSelector, emptyState, escape, hydrateIcons, icon, modes, money } from './ui.js';
 import { createDialogs } from './dialogs.js';
 import { createChatController } from './chat.js';
 import { createMap } from './map.js';
@@ -26,6 +27,7 @@ let loading = true;
 let loadError = '';
 let previousCards = '';
 let locating = false;
+let areaVersion = 0;
 
 function toast(message) {
   const node = byId('toast');
@@ -51,12 +53,6 @@ function toggleFavorite(id) {
   toast(remove ? 'Đã bỏ lưu gia sư.' : 'Đã lưu gia sư.');
 }
 
-function distance(a, b) {
-  const radians = angle => angle * Math.PI / 180;
-  const h = Math.sin(radians(a.lat - b.lat) / 2) ** 2 + Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(radians(a.lng - b.lng) / 2) ** 2;
-  return 12742 * Math.asin(Math.sqrt(Math.min(1, h)));
-}
-
 function tutorCard(tutor, favorites) {
   const t = tutor;
   const id = escape(t.id);
@@ -70,30 +66,9 @@ function tutorCard(tutor, favorites) {
   </article>`;
 }
 
-function matchesArea(tutor) {
-  if (area.kind === 'country') return true;
-  if (area.kind === 'gps') return distance(tutor, area) <= 25;
-  if (areaKey(tutor.city) !== areaKey(area.city)) return false;
-  if (area.kind === 'ADM2' || area.kind === 'ADM2H') return areaKey(tutor.district) === areaKey(area.name);
-  return area.kind !== 'ADM1H' || distance(tutor, area) <= 55;
-}
-
 function filteredListings() {
   if (mustChooseArea) return [];
-  const words = fold(query).split(/\s+/).filter(Boolean);
-  const list = listings.filter(tutor => {
-    if (!matchesArea(tutor)) return false;
-    if (subject && !tutor.subjects.includes(subject)) return false;
-    if (mode !== 'all' && tutor.mode !== mode && tutor.mode !== 'both') return false;
-    const haystack = fold([tutor.name, tutor.title, ...tutor.subjects, tutor.district].join(' '));
-    return words.every(word => haystack.includes(word));
-  });
-  const orders = {
-    'price-low': (a, b) => a.rate - b.rate, 'price-high': (a, b) => b.rate - a.rate,
-    rating: (a, b) => (b.rating ?? 0) - (a.rating ?? 0), students: (a, b) => b.students - a.students,
-  };
-  const sort = orders[byId('sort').value] ?? (area.kind === 'gps' ? (a, b) => distance(a, area) - distance(b, area) : null);
-  return sort ? list.sort(sort) : list;
+  return selectTutors(listings, { area, subject, mode, query, order: byId('sort').value });
 }
 
 function render() {
@@ -138,11 +113,14 @@ function render() {
 }
 
 function setArea(next) {
+  areaVersion++;
   area = next;
   mustChooseArea = false;
   if (account?.role !== 'admin') {
-    sessionStorage.setItem('eduv-area', JSON.stringify(area));
-    sessionStorage.removeItem('eduv-area-required');
+    try {
+      sessionStorage.setItem('eduv-area', JSON.stringify(area));
+      sessionStorage.removeItem('eduv-area-required');
+    } catch { toast('Khu vực chỉ được áp dụng cho lần xem này.'); }
   }
   map?.setArea(area);
   render();
@@ -160,20 +138,20 @@ function locate() {
     }
   };
   setPending(true);
-  const requester = account?.id;
+  const version = areaVersion;
   toast('Đang xác định vị trí của bạn…');
   navigator.geolocation.getCurrentPosition(({ coords }) => {
     setPending(false);
-    if (account?.id !== requester) return;
+    if (version !== areaVersion) return;
     setArea({ name: 'Vị trí của tôi', kind: 'gps', lat: coords.latitude, lng: coords.longitude, zoom: 13 });
     if (dialogs.current() === 'area') dialogs.close();
   }, error => {
     setPending(false);
-    if (account?.id !== requester) return;
+    if (version !== areaVersion) return;
     if (error.code === 1) {
       if (account?.role === 'admin') return dialogs.area(false, 'Bạn đã từ chối GPS. Hãy chọn khu vực hoặc xem toàn quốc.');
       mustChooseArea = true;
-      sessionStorage.setItem('eduv-area-required', 'true');
+      try { sessionStorage.setItem('eduv-area-required', 'true'); } catch { /* Keep in memory. */ }
       render();
       dialogs.area(true, 'Bạn đã từ chối GPS. Hãy nhập Tỉnh / Thành phố hoặc Quận / Huyện để định vị bản đồ.');
     } else dialogs.area(false, 'EduV chưa nhận được vị trí. Bạn có thể nhập khu vực để tiếp tục.');
@@ -199,6 +177,7 @@ async function refreshListings() {
 function setAccount(next, reconnect = true) {
   const wasAdmin = account?.role === 'admin';
   const prevId = account?.id;
+  if (prevId !== next?.id || account?.role !== next?.role) areaVersion++;
   account = next;
   const isAdmin = account?.role === 'admin';
   if (wasAdmin !== isAdmin) {
